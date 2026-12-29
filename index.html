@@ -5,7 +5,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#121521">
-<title>Human GLB Preview</title>
+<title>Android Preview</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Michroma&display=swap" rel="stylesheet">
@@ -984,7 +984,7 @@
           <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
           <span>Show clothing</span>
         </label>
-        <button type="button" class="tool" id="btnEyeMotion" title="Toggle eye motion (Idle / Off)" aria-pressed="true" disabled>
+        <button type="button" class="tool" id="btnEyeMotion" title="Toggle eye motion (Idle / Off)" aria-pressed="false" disabled>
           <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
         </button>
         <span class="vline"></span>
@@ -1144,8 +1144,8 @@
           <div class="drawer-section" id="eyeMotionSection">
             <h3>Eye Motion</h3>
             <div class="choose" id="eyeModeGroup" role="group" aria-label="Eye motion mode">
-              <button type="button" data-eyemode="off" aria-pressed="false" style="flex:1">Off</button>
-              <button type="button" data-eyemode="idle" aria-pressed="true" style="flex:1">Idle</button>
+              <button type="button" data-eyemode="off" aria-pressed="true" style="flex:1">Off</button>
+              <button type="button" data-eyemode="idle" aria-pressed="false" style="flex:1">Idle</button>
               <button type="button" data-eyemode="follow" aria-pressed="false" style="flex:1">Follow cursor</button>
             </div>
           </div>
@@ -1240,7 +1240,7 @@
           <span>Track</span>
         </label>
         <label class="toggle" title="Natural idle eye glances and blinks during animation">
-          <input type="checkbox" id="toggleIdleEyes" checked>
+          <input type="checkbox" id="toggleIdleEyes">
           <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
           <span>Eyes</span>
         </label>
@@ -1295,6 +1295,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 
@@ -1456,7 +1457,7 @@ const appState = {
   loop: true,
   inPlace: false,
   track: true,
-  eyeMode: 'idle', // 'off' | 'idle' | 'follow'
+  eyeMode: 'off', // 'off' | 'idle' | 'follow'
   lastEyeMode: 'idle',
   lastHipXZ: new THREE.Vector2(0, 0),
   hasLastHipXZ: false,
@@ -4863,6 +4864,7 @@ const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.181.2/examples/jsm/libs/draco/gltf/');
 const gltfLoader = new GLTFLoader();
 gltfLoader.setDRACOLoader(dracoLoader);
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 
 function parseGLB(buffer) {
   return new Promise((resolve, reject) => gltfLoader.parse(buffer, '', resolve, reject));
@@ -7325,9 +7327,13 @@ window.addEventListener('keydown', (e) => {
 });
 
 // =========================================================================
-// Optional URL Query Auto-Load (?character=...&hair=...&movement=...)
+// Default Asset Auto-Load (with optional ?character=...&hair=...&movement=...)
 // =========================================================================
+const DEFAULT_CHARACTER_URL = './Female01-game.glb';
+const DEFAULT_HAIR_URL = './humanoit.hair';
+
 async function loadFromQueryParams() {
+  if (location.protocol === 'file:') return;
   const params = new URLSearchParams(location.search);
   const fetchBuf = async (url) => {
     const res = await fetch(url);
@@ -7336,8 +7342,8 @@ async function loadFromQueryParams() {
   };
   const fileNameFromUrl = (url) => decodeURIComponent(url.split('/').pop().split('?')[0] || 'asset');
 
-  const charUrl = params.get('character');
-  const hairUrl = params.get('hair');
+  const charUrl = params.has('character') ? params.get('character') : DEFAULT_CHARACTER_URL;
+  const hairUrl = params.has('hair') ? params.get('hair') : DEFAULT_HAIR_URL;
   const moveUrl = params.get('movement');
   if (!charUrl && !hairUrl && !moveUrl) return;
 
