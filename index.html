@@ -1436,8 +1436,10 @@ const IS_MOBILE_DEVICE = (() => {
   try {
     const coarse = window.matchMedia?.('(pointer: coarse)')?.matches;
     const narrow = window.matchMedia?.('(max-width: 900px)')?.matches;
-    const ua = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
-    return Boolean(ua || (coarse && narrow));
+    const ua = navigator.userAgent || '';
+    const mobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+    const isIPad = /Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+    return Boolean(mobileUa || isIPad || (coarse && narrow));
   } catch {
     return false;
   }
@@ -1451,6 +1453,7 @@ const QUALITY_PRESETS = {
     dragDprScale: 0.82,
     scaleDuringAnim: false,
     shadowSize: 2048,
+    shadowRefreshMs: 0,
     softboxFull: true,
     skinScatter: true,
     skinMicroDistance: Infinity,
@@ -1460,25 +1463,34 @@ const QUALITY_PRESETS = {
     maxAniso: 8,
     hairStride: 1,
     hairWidthMul: 1.0,
+    hairAvgParts: 2,
+    hairSortDistSq: 1e-4,
+    hairSortIntervalMs: 0,
     idleEyeFps: 60,
+    thermalPace: false,
   },
   mobile: {
     id: 'mobile',
     label: 'Mobile',
-    maxDpr: 1.25,
+    maxDpr: 1.15,
     dragDprScale: 0.72,
     scaleDuringAnim: true,
-    shadowSize: 1024,
+    shadowSize: 768,
+    shadowRefreshMs: 50,
     softboxFull: false,
     skinScatter: false,
     skinMicroDistance: 1.35,
-    floorSize: 384,
-    floorBlurRadius: 5,
-    floorRefreshMs: 220,
+    floorSize: 256,
+    floorBlurRadius: 4,
+    floorRefreshMs: 320,
     maxAniso: 2,
-    hairStride: 2,
-    hairWidthMul: 1.35,
+    hairStride: 3,
+    hairWidthMul: 1.55,
+    hairAvgParts: 1.25,
+    hairSortDistSq: 0.015,
+    hairSortIntervalMs: 150,
     idleEyeFps: 30,
+    thermalPace: true,
   },
 };
 
@@ -3639,8 +3651,16 @@ canvasHost.appendChild(renderer.domElement);
 let appliedDpr = 0;
 let isInteracting = false;
 let settleTimer = 0;
-function markShadowDirty() {
-  renderer.shadowMap.needsUpdate = true;
+let shadowDirty = true;
+let lastShadowRefresh = 0;
+function markShadowDirty(immediate = true) {
+  if (immediate) {
+    renderer.shadowMap.needsUpdate = true;
+    lastShadowRefresh = performance.now();
+    shadowDirty = false;
+  } else {
+    shadowDirty = true;
+  }
 }
 function syncRendererDpr(forceFull = false) {
   const preset = getActiveQuality();
@@ -3750,13 +3770,13 @@ function makeLightRig(targetScene) {
     return mood;
   }
 
-  function updateAnchor(centerPos) {
+  function updateAnchor(centerPos, immediateShadow = true) {
     const lights = [key, fill, edge, back];
     for (let i = 0; i < lights.length; i++) {
       lights[i].target.position.set(centerPos.x, 1.0, centerPos.z);
       lights[i].position.copy(lights[i].target.position).add(localOffsets[i]);
     }
-    markShadowDirty();
+    markShadowDirty(immediateShadow);
   }
 
   function setShadowSize(size) {
@@ -3910,6 +3930,7 @@ function createStudioFloor(targetRenderer, targetScene) {
     const oldTarget = targetRenderer.getRenderTarget();
     const oldAlpha = targetRenderer.getClearAlpha();
     const oldOverride = targetScene.overrideMaterial;
+    const oldShadowEnabled = targetRenderer.shadowMap.enabled;
     targetRenderer.getClearColor(prevClearColor);
 
     hiddenList.length = 0;
@@ -3919,8 +3940,8 @@ function createStudioFloor(targetRenderer, targetScene) {
     maybeHide(floorMesh);
     maybeHide(keyShadowMesh);
     // Skip any mesh inside ch.model that belongs to an attached hair asset
-  if (appState.hairAsset?.mesh) maybeHide(appState.hairAsset.mesh);
-  if (appState.hairAsset?.wigGroup) maybeHide(appState.hairAsset.wigGroup);
+    if (appState.hairAsset?.mesh) maybeHide(appState.hairAsset.mesh);
+    if (appState.hairAsset?.wigGroup) maybeHide(appState.hairAsset.wigGroup);
     if (rigHelper) maybeHide(rigHelper);
     if (appState.character?.hairCards) {
       for (const h of appState.character.hairCards) maybeHide(h);
@@ -3936,28 +3957,32 @@ function createStudioFloor(targetRenderer, targetScene) {
       });
     }
 
-    targetScene.overrideMaterial = projectMat;
-    targetRenderer.setClearColor(0, 0);
-    targetRenderer.setRenderTarget(source);
-    targetRenderer.clear();
-    targetRenderer.render(targetScene, topCam);
+    targetRenderer.shadowMap.enabled = false;
+    try {
+      targetScene.overrideMaterial = projectMat;
+      targetRenderer.setClearColor(0, 0);
+      targetRenderer.setRenderTarget(source);
+      targetRenderer.clear();
+      targetRenderer.render(targetScene, topCam);
 
-    targetScene.overrideMaterial = oldOverride;
-    for (const obj of hiddenList) obj.visible = true;
-
-    const pass = (src, dst, dx, dy) => {
-      blurMat.uniforms.image.value = src.texture;
-      blurMat.uniforms.d.value.set(dx / side, dy / side);
-      targetRenderer.setRenderTarget(dst);
-      targetRenderer.render(quad, texCam);
-    };
-    pass(source, tmp, 0.03, 0);
-    pass(tmp, tight, 0, 0.03);
-    pass(tight, tmp, 0.278, 0);
-    pass(tmp, loose, 0, 0.278);
-
-    targetRenderer.setRenderTarget(oldTarget);
-    targetRenderer.setClearColor(prevClearColor, oldAlpha);
+      targetScene.overrideMaterial = oldOverride;
+      const pass = (src, dst, dx, dy) => {
+        blurMat.uniforms.image.value = src.texture;
+        blurMat.uniforms.d.value.set(dx / side, dy / side);
+        targetRenderer.setRenderTarget(dst);
+        targetRenderer.render(quad, texCam);
+      };
+      pass(source, tmp, 0.03, 0);
+      pass(tmp, tight, 0, 0.03);
+      pass(tight, tmp, 0.278, 0);
+      pass(tmp, loose, 0, 0.278);
+    } finally {
+      targetScene.overrideMaterial = oldOverride;
+      for (const obj of hiddenList) obj.visible = true;
+      targetRenderer.shadowMap.enabled = oldShadowEnabled;
+      targetRenderer.setRenderTarget(oldTarget);
+      targetRenderer.setClearColor(prevClearColor, oldAlpha);
+    }
   }
 
   function setVisible(v) {
@@ -4344,9 +4369,9 @@ function bakeStrandExtinctionVolume(out, N, scalpOrigin) {
   return { texture, origin: new THREE.Vector3(ox, oy, oz), scale, dims: [w, h, l] };
 }
 
-function createStrandOrder(geometry, fibers, orderedSpansUniform) {
+function createStrandOrder(geometry, fibers, orderedSpansUniform, averageParts = 2) {
   const { out, ids, N, scalpOrigin } = fibers;
-  const fractions = 12, maxParts = fractions, averageParts = 2, bins = 16, width = 2 * bins + 1;
+  const fractions = 12, maxParts = fractions, bins = 16, width = 2 * bins + 1;
   const errors = new Float32Array((bins + 1) * width * (maxParts + 1));
   const masks = new Uint16Array(errors.length);
   const strideLen = fractions + 1;
@@ -4473,9 +4498,13 @@ function createStrandOrder(geometry, fibers, orderedSpansUniform) {
   const cursor = new Uint32Array(16384);
   const depth = new Float32Array(ids.length * N);
   const lastAxis = new THREE.Vector3(NaN, NaN, NaN);
+  let lastSortTime = -Infinity;
 
-  function sort(direction) {
-    if (direction.distanceToSquared(lastAxis) < 1e-12) return;
+  function sort(direction, thresholdSq = 1e-4, minIntervalMs = 0) {
+    if (direction.distanceToSquared(lastAxis) < thresholdSq) return;
+    const now = performance.now();
+    if (minIntervalMs > 0 && now - lastSortTime < minIntervalMs) return;
+    lastSortTime = now;
     lastAxis.copy(direction);
     const x = direction.x * 2000, y = direction.y * 2000, z = direction.z * 2000;
     const origin = 4096.5 - x * scalpOrigin[0] - y * scalpOrigin[1] - z * scalpOrigin[2];
@@ -4812,7 +4841,9 @@ function attachHairToCharacter() {
 
 function buildStrandHairAsset(name, decoded) {
   const ch = appState.character;
-  const stride = Math.max(1, getActiveQuality().hairStride);
+  const preset = getActiveQuality();
+  const stride = Math.max(1, preset.hairStride);
+  const avgParts = preset.hairAvgParts || 2;
   let srcFibers = decoded.fibers;
   let srcLinks = decoded.links;
   let srcCount = decoded.count;
@@ -4900,8 +4931,8 @@ function buildStrandHairAsset(name, decoded) {
     power: { value: 0.86 },
   };
 
-  const order = createStrandOrder(geometry, fitted, uniforms.orderedSpans);
-  order.sort(new THREE.Vector3(0, 0, 1));
+  const order = createStrandOrder(geometry, fitted, uniforms.orderedSpans, avgParts);
+  order.sort(new THREE.Vector3(0, 0, 1), 0, 0);
 
   const material = new THREE.ShaderMaterial({
     name: 'Humanoit fine strands',
@@ -4930,13 +4961,14 @@ function buildStrandHairAsset(name, decoded) {
     material.uniforms.viewportHeight.value = r.getCurrentViewport(vpTmp).w;
     const m = orderMatTmp.multiplyMatrices(cam.matrixWorldInverse, mesh.matrixWorld).elements;
     orderAxisTmp.set(m[2], m[6], m[10]).normalize();
-    order.sort(orderAxisTmp);
+    const q = getActiveQuality();
+    order.sort(orderAxisTmp, q.hairSortDistSq, appState.playing ? q.hairSortIntervalMs : 0);
   };
 
   strandShadowUniforms.strandDensity.value = volume.texture;
   strandShadowUniforms.strandGrid.value.set(volume.origin.x, volume.origin.y, volume.origin.z, volume.scale);
 
-  return { name, type: 'strands', decoded, stride, activeCount: srcCount, mesh, geometry, material, fiberPathTex, fiberInfoTex, volume, order };
+  return { name, type: 'strands', decoded, stride, avgParts, activeCount: srcCount, mesh, geometry, material, fiberPathTex, fiberInfoTex, volume, order };
 }
 
 async function loadHairFromArrayBuffer(name, buffer) {
@@ -6346,6 +6378,8 @@ async function loadMovementFromArrayBuffer(name, buffer) {
   idleEyeStep = createIdleEyeMotion((Date.now() ^ 0x5f3759df) >>> 0);
   appState.playing = true;
   appState.hasLastHipXZ = false;
+  resetAnimPacing();
+  syncRendererDpr(false);
   syncUIState();
   applyCurrentMotionFrame(true);
   notify(`Loaded movement: ${name} (${useClips[0].duration.toFixed(2)}s, ${appState.motion.pairs.length} bones matched)`);
@@ -6494,32 +6528,36 @@ renderer.domElement.addEventListener('pointerleave', () => { eyePointer = null; 
 
 function applyEyeMorphFrame(ch, frame) {
   if (!ch?.eyeMorphTargets?.length) return;
-  const sat = (v) => Math.min(1, Math.max(0, v));
+  const sat = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
   const blink = sat(frame.blink);
   const open = 1 - 0.85 * blink;
   const hx = frame.x * open;
   const vy = (frame.y - 0.055 * blink) * open;
-  const vals = {
-    eyeBlinkLeft: blink,
-    eyeBlinkRight: blink,
-    eyeLookOutRight: sat(hx),
-    eyeLookInLeft: sat(hx),
-    eyeLookOutLeft: sat(-hx),
-    eyeLookInRight: sat(-hx),
-    eyeLookUpLeft: sat(vy),
-    eyeLookUpRight: sat(vy),
-    eyeLookDownLeft: sat(-vy),
-    eyeLookDownRight: sat(-vy),
-    eyeSquintLeft: sat(0.16 * frame.squeeze),
-    eyeSquintRight: sat(0.16 * frame.squeeze),
-    cheekSquintLeft: sat(0.12 * frame.squeeze),
-    cheekSquintRight: sat(0.12 * frame.squeeze),
-  };
-  for (const { mesh, idx } of ch.eyeMorphTargets) {
-    const inf = mesh.morphTargetInfluences;
-    for (const [k, v] of Object.entries(vals)) {
-      if (idx[k] !== undefined) inf[idx[k]] = v;
-    }
+  const lookOutR = sat(hx);
+  const lookOutL = sat(-hx);
+  const lookUp = sat(vy);
+  const lookDown = sat(-vy);
+  const eyeSquint = sat(0.16 * frame.squeeze);
+  const cheekSquint = sat(0.12 * frame.squeeze);
+  const targets = ch.eyeMorphTargets;
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    const inf = t.mesh.morphTargetInfluences;
+    const idx = t.idx;
+    if (idx.eyeBlinkLeft !== undefined) inf[idx.eyeBlinkLeft] = blink;
+    if (idx.eyeBlinkRight !== undefined) inf[idx.eyeBlinkRight] = blink;
+    if (idx.eyeLookOutRight !== undefined) inf[idx.eyeLookOutRight] = lookOutR;
+    if (idx.eyeLookInLeft !== undefined) inf[idx.eyeLookInLeft] = lookOutR;
+    if (idx.eyeLookOutLeft !== undefined) inf[idx.eyeLookOutLeft] = lookOutL;
+    if (idx.eyeLookInRight !== undefined) inf[idx.eyeLookInRight] = lookOutL;
+    if (idx.eyeLookUpLeft !== undefined) inf[idx.eyeLookUpLeft] = lookUp;
+    if (idx.eyeLookUpRight !== undefined) inf[idx.eyeLookUpRight] = lookUp;
+    if (idx.eyeLookDownLeft !== undefined) inf[idx.eyeLookDownLeft] = lookDown;
+    if (idx.eyeLookDownRight !== undefined) inf[idx.eyeLookDownRight] = lookDown;
+    if (idx.eyeSquintLeft !== undefined) inf[idx.eyeSquintLeft] = eyeSquint;
+    if (idx.eyeSquintRight !== undefined) inf[idx.eyeSquintRight] = eyeSquint;
+    if (idx.cheekSquintLeft !== undefined) inf[idx.cheekSquintLeft] = cheekSquint;
+    if (idx.cheekSquintRight !== undefined) inf[idx.cheekSquintRight] = cheekSquint;
   }
 }
 
@@ -6623,6 +6661,7 @@ function applyCurrentMotionFrame(skipTrackDelta = false) {
   }
 
   // Smoothly track character XZ movement without stealing orbit/zoom control
+  let cameraTracked = false;
   if (!skipTrackDelta && appState.track && !appState.inPlace && appState.hasLastHipXZ) {
     const dx = rootX - appState.lastHipXZ.x;
     const dz = rootZ - appState.lastHipXZ.y;
@@ -6631,6 +6670,7 @@ function applyCurrentMotionFrame(skipTrackDelta = false) {
       orbit.target.z += dz;
       camera.position.x += dx;
       camera.position.z += dz;
+      cameraTracked = dx !== 0 || dz !== 0;
     }
   }
   appState.lastHipXZ.set(rootX, rootZ);
@@ -6697,8 +6737,9 @@ function applyCurrentMotionFrame(skipTrackDelta = false) {
     if (rHand) rHand.bone.updateMatrixWorld(true);
   }
 
-  lightRig.updateAnchor(appState.charPos);
+  lightRig.updateAnchor(appState.charPos, skipTrackDelta);
   requestRender();
+  return cameraTracked;
 }
 
 // =========================================================================
@@ -6915,12 +6956,18 @@ const gizmoHandles = [];
 const gizmoCenter = svgEl('circle', 'center', { cx: 46, cy: 46, r: 3.4 });
 navDisc.append(gizmoCenter);
 
-let gizmoOrder = '', gizmoLast = '';
+let gizmoOrder = '';
+let gizmoQx = NaN, gizmoQy = NaN, gizmoQz = NaN, gizmoQw = NaN;
 function updateNavGizmo() {
   camera.updateMatrixWorld();
-  const key = camera.quaternion.toArray().map((n) => n.toFixed(4)).join(',');
-  if (key === gizmoLast) return;
-  gizmoLast = key;
+  const q = camera.quaternion;
+  if (
+    Math.abs(q.x - gizmoQx) < 1e-4 &&
+    Math.abs(q.y - gizmoQy) < 1e-4 &&
+    Math.abs(q.z - gizmoQz) < 1e-4 &&
+    Math.abs(q.w - gizmoQw) < 1e-4
+  ) return;
+  gizmoQx = q.x; gizmoQy = q.y; gizmoQz = q.z; gizmoQw = q.w;
   const m = camera.matrixWorldInverse.elements;
   for (const h of gizmoHandles) {
     const { index: i, sign } = h;
@@ -7025,6 +7072,8 @@ function clearMotion() {
   appState.playing = false;
   appState.motion.mixer.stopAllAction();
   appState.motion = null;
+  resetAnimPacing();
+  syncRendererDpr(false);
   resetCharacterPose();
   syncUIState();
 }
@@ -7187,7 +7236,7 @@ function applyQualitySettings(rebuildHair = true) {
     rebuildHair &&
     appState.hairAsset?.type === 'strands' &&
     appState.hairAsset.decoded &&
-    appState.hairAsset.stride !== preset.hairStride
+    (appState.hairAsset.stride !== preset.hairStride || appState.hairAsset.avgParts !== preset.hairAvgParts)
   ) {
     const hName = appState.hairAsset.name;
     const hDec = appState.hairAsset.decoded;
@@ -7207,7 +7256,8 @@ function applyQualitySettings(rebuildHair = true) {
   const adaptiveEl = $('toggleAdaptiveRes');
   if (adaptiveEl) adaptiveEl.checked = appState.adaptiveRes;
 
-  markShadowDirty();
+  resetAnimPacing();
+  markShadowDirty(true);
   floorDirty = true;
   syncUIState();
   requestRender();
@@ -7222,6 +7272,17 @@ let lastTimeHudUpdate = 0;
 let lastEyeStep = 0;
 let eyeDtAccum = 0;
 let floorDirty = true;
+let slowFrameStreak = 0;
+let thermalPaced30 = false;
+let lastAnimRender = 0;
+let animDtAccum = 0;
+
+function resetAnimPacing() {
+  slowFrameStreak = 0;
+  thermalPaced30 = false;
+  lastAnimRender = 0;
+  animDtAccum = 0;
+}
 
 function requestRender() {
   renderPending = true;
@@ -7265,7 +7326,23 @@ function animate(now) {
   const preset = getActiveQuality();
 
   if (appState.playing && appState.motion && appState.character) {
-    appState.playTime += dt * appState.speed;
+    if (preset.thermalPace && !isInteracting) {
+      if (!thermalPaced30) {
+        const frameGap = lastAnimRender ? (now - lastAnimRender) : 16.6;
+        if (frameGap > 22 && frameGap < 250) slowFrameStreak++;
+        else slowFrameStreak = Math.max(0, slowFrameStreak - 1);
+        if (slowFrameStreak >= 15) thermalPaced30 = true;
+      }
+      if (thermalPaced30 && now - lastAnimRender < 31) {
+        animDtAccum += dt;
+        return;
+      }
+    }
+    const stepDt = dt + animDtAccum;
+    animDtAccum = 0;
+    lastAnimRender = now;
+
+    appState.playTime += stepDt * appState.speed;
     if (appState.playTime >= appState.motion.duration) {
       if (appState.loop) {
         appState.playTime %= appState.motion.duration;
@@ -7273,16 +7350,18 @@ function animate(now) {
       } else {
         appState.playTime = appState.motion.duration;
         appState.playing = false;
+        resetAnimPacing();
+        markShadowDirty(true);
         syncRendererDpr(false);
         syncUIState();
       }
     }
-    applyCurrentMotionFrame(false);
+    const camMoved = applyCurrentMotionFrame(false);
     if (now - lastTimeHudUpdate >= 50) {
       updateTimeReadout();
       lastTimeHudUpdate = now;
     }
-    syncViewHUD();
+    if (camMoved) syncViewHUD();
   }
 
   const eyesActive = !!(
@@ -7336,6 +7415,12 @@ function animate(now) {
   } else if (appState.showFloor && floorDirty) {
     studioFloor.refresh(appState.charPos, false);
     floorDirty = false;
+  }
+
+  if (shadowDirty && (preset.shadowRefreshMs <= 0 || !appState.playing || now - lastShadowRefresh >= preset.shadowRefreshMs)) {
+    renderer.shadowMap.needsUpdate = true;
+    lastShadowRefresh = now;
+    shadowDirty = false;
   }
 
   renderer.render(scene, camera);
@@ -7579,6 +7664,8 @@ $('btnResetCamera').onclick = () => {
 $('btnPlayPause').onclick = () => {
   if (!appState.motion) return;
   appState.playing = !appState.playing;
+  resetAnimPacing();
+  if (!appState.playing) markShadowDirty(true);
   syncRendererDpr(false);
   syncUIState();
 };
@@ -7586,7 +7673,9 @@ $('btnStopAnim').onclick = () => {
   if (!appState.motion) return;
   appState.playing = false;
   appState.playTime = 0;
+  resetAnimPacing();
   resetCharacterPose();
+  markShadowDirty(true);
   syncRendererDpr(false);
   updateTimeReadout();
   syncUIState();
@@ -7631,7 +7720,13 @@ window.addEventListener('keydown', (e) => {
     orientCamera(map[e.code.at(-1)][Number(e.shiftKey)]);
   } else if (e.key === ' ' && !e.target.closest('button, summary, a')) {
     e.preventDefault();
-    if (appState.motion) { appState.playing = !appState.playing; syncRendererDpr(false); syncUIState(); }
+    if (appState.motion) {
+      appState.playing = !appState.playing;
+      resetAnimPacing();
+      if (!appState.playing) markShadowDirty(true);
+      syncRendererDpr(false);
+      syncUIState();
+    }
     else toggleTurntable();
   } else if (e.key === 'Tab' && !e.shiftKey && (e.target === document.body || e.target.nodeName === 'CANVAS')) {
     e.preventDefault();
