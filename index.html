@@ -1453,7 +1453,6 @@ const QUALITY_PRESETS = {
     dragDprScale: 0.82,
     scaleDuringAnim: false,
     shadowSize: 2048,
-    shadowRefreshMs: 0,
     softboxFull: true,
     skinScatter: true,
     skinMicroDistance: Infinity,
@@ -1463,34 +1462,31 @@ const QUALITY_PRESETS = {
     maxAniso: 8,
     hairStride: 1,
     hairWidthMul: 1.0,
-    hairAvgParts: 2,
     hairSortDistSq: 1e-4,
     hairSortIntervalMs: 0,
     idleEyeFps: 60,
-    thermalPace: false,
+    animFps: 60,
   },
   mobile: {
     id: 'mobile',
     label: 'Mobile',
-    maxDpr: 1.15,
+    maxDpr: 1.25,
     dragDprScale: 0.72,
     scaleDuringAnim: true,
-    shadowSize: 768,
-    shadowRefreshMs: 50,
+    shadowSize: 1024,
     softboxFull: false,
     skinScatter: false,
     skinMicroDistance: 1.35,
     floorSize: 256,
     floorBlurRadius: 4,
-    floorRefreshMs: 320,
+    floorRefreshMs: 280,
     maxAniso: 2,
-    hairStride: 3,
-    hairWidthMul: 1.55,
-    hairAvgParts: 1.25,
-    hairSortDistSq: 0.015,
-    hairSortIntervalMs: 150,
+    hairStride: 2,
+    hairWidthMul: 1.35,
+    hairSortDistSq: 0.0025,
+    hairSortIntervalMs: 50,
     idleEyeFps: 30,
-    thermalPace: true,
+    animFps: 30,
   },
 };
 
@@ -3651,16 +3647,8 @@ canvasHost.appendChild(renderer.domElement);
 let appliedDpr = 0;
 let isInteracting = false;
 let settleTimer = 0;
-let shadowDirty = true;
-let lastShadowRefresh = 0;
-function markShadowDirty(immediate = true) {
-  if (immediate) {
-    renderer.shadowMap.needsUpdate = true;
-    lastShadowRefresh = performance.now();
-    shadowDirty = false;
-  } else {
-    shadowDirty = true;
-  }
+function markShadowDirty() {
+  renderer.shadowMap.needsUpdate = true;
 }
 function syncRendererDpr(forceFull = false) {
   const preset = getActiveQuality();
@@ -3770,13 +3758,13 @@ function makeLightRig(targetScene) {
     return mood;
   }
 
-  function updateAnchor(centerPos, immediateShadow = true) {
+  function updateAnchor(centerPos) {
     const lights = [key, fill, edge, back];
     for (let i = 0; i < lights.length; i++) {
       lights[i].target.position.set(centerPos.x, 1.0, centerPos.z);
       lights[i].position.copy(lights[i].target.position).add(localOffsets[i]);
     }
-    markShadowDirty(immediateShadow);
+    markShadowDirty();
   }
 
   function setShadowSize(size) {
@@ -3930,7 +3918,7 @@ function createStudioFloor(targetRenderer, targetScene) {
     const oldTarget = targetRenderer.getRenderTarget();
     const oldAlpha = targetRenderer.getClearAlpha();
     const oldOverride = targetScene.overrideMaterial;
-    const oldShadowEnabled = targetRenderer.shadowMap.enabled;
+    const prevShadowNeeds = targetRenderer.shadowMap.needsUpdate;
     targetRenderer.getClearColor(prevClearColor);
 
     hiddenList.length = 0;
@@ -3957,7 +3945,7 @@ function createStudioFloor(targetRenderer, targetScene) {
       });
     }
 
-    targetRenderer.shadowMap.enabled = false;
+    targetRenderer.shadowMap.needsUpdate = false;
     try {
       targetScene.overrideMaterial = projectMat;
       targetRenderer.setClearColor(0, 0);
@@ -3979,7 +3967,7 @@ function createStudioFloor(targetRenderer, targetScene) {
     } finally {
       targetScene.overrideMaterial = oldOverride;
       for (const obj of hiddenList) obj.visible = true;
-      targetRenderer.shadowMap.enabled = oldShadowEnabled;
+      targetRenderer.shadowMap.needsUpdate = prevShadowNeeds;
       targetRenderer.setRenderTarget(oldTarget);
       targetRenderer.setClearColor(prevClearColor, oldAlpha);
     }
@@ -4369,9 +4357,9 @@ function bakeStrandExtinctionVolume(out, N, scalpOrigin) {
   return { texture, origin: new THREE.Vector3(ox, oy, oz), scale, dims: [w, h, l] };
 }
 
-function createStrandOrder(geometry, fibers, orderedSpansUniform, averageParts = 2) {
+function createStrandOrder(geometry, fibers, orderedSpansUniform) {
   const { out, ids, N, scalpOrigin } = fibers;
-  const fractions = 12, maxParts = fractions, bins = 16, width = 2 * bins + 1;
+  const fractions = 12, maxParts = fractions, averageParts = 2, bins = 16, width = 2 * bins + 1;
   const errors = new Float32Array((bins + 1) * width * (maxParts + 1));
   const masks = new Uint16Array(errors.length);
   const strideLen = fractions + 1;
@@ -4843,7 +4831,6 @@ function buildStrandHairAsset(name, decoded) {
   const ch = appState.character;
   const preset = getActiveQuality();
   const stride = Math.max(1, preset.hairStride);
-  const avgParts = preset.hairAvgParts || 2;
   let srcFibers = decoded.fibers;
   let srcLinks = decoded.links;
   let srcCount = decoded.count;
@@ -4931,7 +4918,7 @@ function buildStrandHairAsset(name, decoded) {
     power: { value: 0.86 },
   };
 
-  const order = createStrandOrder(geometry, fitted, uniforms.orderedSpans, avgParts);
+  const order = createStrandOrder(geometry, fitted, uniforms.orderedSpans);
   order.sort(new THREE.Vector3(0, 0, 1), 0, 0);
 
   const material = new THREE.ShaderMaterial({
@@ -4968,7 +4955,7 @@ function buildStrandHairAsset(name, decoded) {
   strandShadowUniforms.strandDensity.value = volume.texture;
   strandShadowUniforms.strandGrid.value.set(volume.origin.x, volume.origin.y, volume.origin.z, volume.scale);
 
-  return { name, type: 'strands', decoded, stride, avgParts, activeCount: srcCount, mesh, geometry, material, fiberPathTex, fiberInfoTex, volume, order };
+  return { name, type: 'strands', decoded, stride, activeCount: srcCount, mesh, geometry, material, fiberPathTex, fiberInfoTex, volume, order };
 }
 
 async function loadHairFromArrayBuffer(name, buffer) {
@@ -6737,7 +6724,7 @@ function applyCurrentMotionFrame(skipTrackDelta = false) {
     if (rHand) rHand.bone.updateMatrixWorld(true);
   }
 
-  lightRig.updateAnchor(appState.charPos, skipTrackDelta);
+  lightRig.updateAnchor(appState.charPos);
   requestRender();
   return cameraTracked;
 }
@@ -7236,7 +7223,7 @@ function applyQualitySettings(rebuildHair = true) {
     rebuildHair &&
     appState.hairAsset?.type === 'strands' &&
     appState.hairAsset.decoded &&
-    (appState.hairAsset.stride !== preset.hairStride || appState.hairAsset.avgParts !== preset.hairAvgParts)
+    appState.hairAsset.stride !== preset.hairStride
   ) {
     const hName = appState.hairAsset.name;
     const hDec = appState.hairAsset.decoded;
@@ -7272,14 +7259,10 @@ let lastTimeHudUpdate = 0;
 let lastEyeStep = 0;
 let eyeDtAccum = 0;
 let floorDirty = true;
-let slowFrameStreak = 0;
-let thermalPaced30 = false;
 let lastAnimRender = 0;
 let animDtAccum = 0;
 
 function resetAnimPacing() {
-  slowFrameStreak = 0;
-  thermalPaced30 = false;
   lastAnimRender = 0;
   animDtAccum = 0;
 }
@@ -7325,43 +7308,38 @@ function animate(now) {
   lastFrameTime = now;
   const preset = getActiveQuality();
 
+  let animStepped = false;
   if (appState.playing && appState.motion && appState.character) {
-    if (preset.thermalPace && !isInteracting) {
-      if (!thermalPaced30) {
-        const frameGap = lastAnimRender ? (now - lastAnimRender) : 16.6;
-        if (frameGap > 22 && frameGap < 250) slowFrameStreak++;
-        else slowFrameStreak = Math.max(0, slowFrameStreak - 1);
-        if (slowFrameStreak >= 15) thermalPaced30 = true;
-      }
-      if (thermalPaced30 && now - lastAnimRender < 31) {
-        animDtAccum += dt;
-        return;
-      }
-    }
-    const stepDt = dt + animDtAccum;
-    animDtAccum = 0;
-    lastAnimRender = now;
+    const minStepMs = preset.animFps < 60 && !isInteracting ? (1000 / preset.animFps) - 6 : 0;
+    if (minStepMs > 0 && lastAnimRender > 0 && now - lastAnimRender < minStepMs) {
+      animDtAccum += dt;
+    } else {
+      animStepped = true;
+      const stepDt = dt + animDtAccum;
+      animDtAccum = 0;
+      lastAnimRender = now;
 
-    appState.playTime += stepDt * appState.speed;
-    if (appState.playTime >= appState.motion.duration) {
-      if (appState.loop) {
-        appState.playTime %= appState.motion.duration;
-        appState.hasLastHipXZ = false;
-      } else {
-        appState.playTime = appState.motion.duration;
-        appState.playing = false;
-        resetAnimPacing();
-        markShadowDirty(true);
-        syncRendererDpr(false);
-        syncUIState();
+      appState.playTime += stepDt * appState.speed;
+      if (appState.playTime >= appState.motion.duration) {
+        if (appState.loop) {
+          appState.playTime %= appState.motion.duration;
+          appState.hasLastHipXZ = false;
+        } else {
+          appState.playTime = appState.motion.duration;
+          appState.playing = false;
+          resetAnimPacing();
+          markShadowDirty();
+          syncRendererDpr(false);
+          syncUIState();
+        }
       }
+      const camMoved = applyCurrentMotionFrame(false);
+      if (now - lastTimeHudUpdate >= 50) {
+        updateTimeReadout();
+        lastTimeHudUpdate = now;
+      }
+      if (camMoved) syncViewHUD();
     }
-    const camMoved = applyCurrentMotionFrame(false);
-    if (now - lastTimeHudUpdate >= 50) {
-      updateTimeReadout();
-      lastTimeHudUpdate = now;
-    }
-    if (camMoved) syncViewHUD();
   }
 
   const eyesActive = !!(
@@ -7372,10 +7350,14 @@ function animate(now) {
   );
   if (eyesActive) {
     if (appState.playing) {
-      eyeDtAccum = 0;
-      lastEyeStep = now;
-      applyEyeMorphFrame(appState.character, idleEyeStep(dt, appState.eyeMode === 'follow' ? eyePointer : null));
-      requestRender();
+      eyeDtAccum += dt;
+      if (animStepped) {
+        const stepDt = Math.min(0.1, eyeDtAccum);
+        eyeDtAccum = 0;
+        lastEyeStep = now;
+        applyEyeMorphFrame(appState.character, idleEyeStep(stepDt, appState.eyeMode === 'follow' ? eyePointer : null));
+        requestRender();
+      }
     } else {
       eyeDtAccum += dt;
       if (now - lastEyeStep >= 1000 / preset.idleEyeFps) {
@@ -7415,12 +7397,6 @@ function animate(now) {
   } else if (appState.showFloor && floorDirty) {
     studioFloor.refresh(appState.charPos, false);
     floorDirty = false;
-  }
-
-  if (shadowDirty && (preset.shadowRefreshMs <= 0 || !appState.playing || now - lastShadowRefresh >= preset.shadowRefreshMs)) {
-    renderer.shadowMap.needsUpdate = true;
-    lastShadowRefresh = now;
-    shadowDirty = false;
   }
 
   renderer.render(scene, camera);
