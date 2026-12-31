@@ -1497,10 +1497,10 @@ const QUALITY_PRESETS = {
   mobile: {
     id: 'mobile',
     label: 'Mobile',
-    maxDpr: 1.5,
-    dragDprScale: 0.82,
+    maxDpr: 1.35,
+    dragDprScale: 0.78,
     scaleDuringAnim: true,
-    shadowSize: 1024,
+    shadowSize: 512,
     softboxFull: false,
     skinScatter: false,
     skinMicroDistance: 1.35,
@@ -1508,12 +1508,12 @@ const QUALITY_PRESETS = {
     floorBlurRadius: 4,
     floorRefreshMs: 350,
     maxAniso: 2,
-    hairStride: 2,
-    hairWidthMul: 1.35,
+    hairStride: 3,
+    hairWidthMul: 1.5,
     hairSortDistSq: 0.008,
     hairSortIntervalMs: 120,
     hairSortDuringAnim: false,
-    hairFullShader: true,
+    hairFullShader: false,
     strandShadow: false,
     bodyOnlyShadow: true,
     cullMicroDistance: 0.9,
@@ -3651,7 +3651,7 @@ class PreviewOrbit extends OrbitControls {
 const scene = new THREE.Scene();
 let camera = new THREE.PerspectiveCamera(DEFAULT_FOV, 1, 0.012, 80);
 const renderer = new THREE.WebGLRenderer({
-  antialias: true,
+  antialias: !IS_MOBILE_DEVICE,
   alpha: false,
   powerPreference: 'high-performance',
   preserveDrawingBuffer: false,
