@@ -1046,6 +1046,25 @@
           </button>
         </div>
         <div class="drawer-body">
+          <!-- Quality -->
+          <div class="drawer-section">
+            <h3>Quality</h3>
+            <div class="setting-row two-col">
+              <label>Preset</label>
+              <span class="setting-val" id="qualityActiveLabel">Auto</span>
+            </div>
+            <div class="choose" id="qualityModeGroup" role="group" aria-label="Quality preset">
+              <button type="button" data-quality="auto" aria-pressed="true" style="flex:1">Auto</button>
+              <button type="button" data-quality="high" aria-pressed="false" style="flex:1">High</button>
+              <button type="button" data-quality="mobile" aria-pressed="false" style="flex:1">Mobile</button>
+            </div>
+            <label class="toggle" style="padding-left:0">
+              <input type="checkbox" id="toggleAdaptiveRes" checked>
+              <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <span>Adaptive resolution</span>
+            </label>
+          </div>
+
           <!-- Lighting -->
           <div class="drawer-section">
             <h3>Lighting</h3>
@@ -1230,7 +1249,7 @@
           <span>Loop</span>
         </label>
         <label class="toggle" title="Keep character at origin (remove XZ travel)">
-          <input type="checkbox" id="toggleInPlace">
+          <input type="checkbox" id="toggleInPlace" checked>
           <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
           <span>In-Place</span>
         </label>
@@ -1413,10 +1432,62 @@ const DEFAULT_MIXAMO_FBX = [
 let mixamoFbxFiles = [...DEFAULT_MIXAMO_FBX];
 const formatMotionLabel = (name) => name.replace(/\.fbx$/i, '');
 
+const IS_MOBILE_DEVICE = (() => {
+  try {
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches;
+    const narrow = window.matchMedia?.('(max-width: 900px)')?.matches;
+    const ua = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    return Boolean(ua || (coarse && narrow));
+  } catch {
+    return false;
+  }
+})();
+
+const QUALITY_PRESETS = {
+  high: {
+    id: 'high',
+    label: 'High',
+    maxDpr: 2.0,
+    dragDprScale: 0.82,
+    scaleDuringAnim: false,
+    shadowSize: 2048,
+    softboxFull: true,
+    skinScatter: true,
+    skinMicroDistance: Infinity,
+    floorSize: 768,
+    floorBlurRadius: 12,
+    floorRefreshMs: 90,
+    maxAniso: 8,
+    hairStride: 1,
+    hairWidthMul: 1.0,
+    idleEyeFps: 60,
+  },
+  mobile: {
+    id: 'mobile',
+    label: 'Mobile',
+    maxDpr: 1.25,
+    dragDprScale: 0.72,
+    scaleDuringAnim: true,
+    shadowSize: 1024,
+    softboxFull: false,
+    skinScatter: false,
+    skinMicroDistance: 1.35,
+    floorSize: 384,
+    floorBlurRadius: 5,
+    floorRefreshMs: 220,
+    maxAniso: 2,
+    hairStride: 2,
+    hairWidthMul: 1.35,
+    idleEyeFps: 30,
+  },
+};
+
 // =========================================================================
 // App State
 // =========================================================================
 const appState = {
+  quality: 'auto', // 'auto' | 'high' | 'mobile'
+  adaptiveRes: true,
   mood: 'nocturne',
   lightAngle: 0,
   keyElevation: null,
@@ -1455,7 +1526,7 @@ const appState = {
   playTime: 0,
   speed: 1,
   loop: true,
-  inPlace: false,
+  inPlace: true,
   track: true,
   eyeMode: 'off', // 'off' | 'idle' | 'follow'
   lastEyeMode: 'idle',
@@ -1464,6 +1535,12 @@ const appState = {
   charPos: new THREE.Vector3(0, 0, 0),
   baseDistance: 5,
 };
+
+function getActiveQuality() {
+  if (appState.quality === 'high') return QUALITY_PRESETS.high;
+  if (appState.quality === 'mobile') return QUALITY_PRESETS.mobile;
+  return IS_MOBILE_DEVICE ? QUALITY_PRESETS.mobile : QUALITY_PRESETS.high;
+}
 
 // =========================================================================
 // DOM References
@@ -1505,9 +1582,11 @@ async function withBusy(label, fn) {
 // =========================================================================
 // Humanoit Shader Helpers (PCSS Softbox, Pre-Integrated Skin SSS, Strand Shadow)
 // =========================================================================
+const softboxQualityUniform = { value: 1.0 };
 const SHADOW_CHUNK = '#include <shadowmap_pars_fragment>';
 const SOFT_KEY_GLSL = /* glsl */ `
 #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF_SOFT) && !defined(USE_REVERSED_DEPTH_BUFFER)
+uniform float uSoftboxQuality;
 float studioVisibility(sampler2D depths, vec2 size, float strength, float bias, float radius, vec4 lightSpace) {
   if (radius <= 1.0) return getShadow(depths, size, strength, bias, radius, lightSpace);
   vec3 uvz = lightSpace.xyz / lightSpace.w;
@@ -1522,8 +1601,11 @@ float studioVisibility(sampler2D depths, vec2 size, float strength, float bias, 
   float a = 6.2831853 * fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   vec2 dir = vec2(cos(a), sin(a));
   vec2 blockers = vec2(0.0);
+  int bTaps = uSoftboxQuality > 0.5 ? 14 : 6;
+  float bDenom = float(bTaps - 1);
   for (int i = 0; i < 14; i++) {
-    float t = float(i) / 13.0;
+    if (i >= bTaps) break;
+    float t = float(i) / bDenom;
     vec2 d = dir * unit * (1.8 * radius * t * t);
     float z = unpackRGBAToDepth(texture2D(depths, uvz.xy + d));
     float gap = uvz.z + dot(slope, d) - z;
@@ -1535,17 +1617,21 @@ float studioVisibility(sampler2D depths, vec2 size, float strength, float bias, 
   float spread = min(2.2, 99.0 * blockers.x / blockers.y) * radius;
   if (spread < 1.45) return getShadow(depths, size, strength, 0.0, 1.0, vec4(uvz, 1.0));
   float visible = 0.0;
+  int sTaps = uSoftboxQuality > 0.5 ? 32 : 12;
+  float sDenom = float(sTaps);
   for (int i = 0; i < 32; i++) {
-    vec2 d = dir * unit * spread * sqrt((float(i) + 0.5) / 32.0);
+    if (i >= sTaps) break;
+    vec2 d = dir * unit * spread * sqrt((float(i) + 0.5) / sDenom);
     visible += texture2DCompare(depths, uvz.xy + d, uvz.z + dot(slope, d));
     dir = turn * dir;
   }
-  return mix(1.0, visible / 32.0, strength);
+  return mix(1.0, visible / sDenom, strength);
 }
 #define getShadow studioVisibility
 #endif
 `;
 function receiveSoftbox(shader) {
+  shader.uniforms.uSoftboxQuality = softboxQualityUniform;
   shader.fragmentShader = shader.fragmentShader.replace(
     SHADOW_CHUNK,
     SHADOW_CHUNK + '\n' + SOFT_KEY_GLSL
@@ -1962,7 +2048,7 @@ async function loadBakedSkinMicro() {
     tex.generateMipmaps = true;
     tex.magFilter = THREE.LinearFilter;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.anisotropy = 8;
+    tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), getActiveQuality().maxAniso);
     tex.needsUpdate = true;
     const old = skinMicroUniform.value;
     skinMicroUniform.value = tex;
@@ -2063,12 +2149,15 @@ function getTextileTile(kind) {
   tile.minFilter = THREE.LinearMipmapLinearFilter;
   tile.magFilter = THREE.LinearFilter;
   tile.generateMipmaps = true;
-  tile.anisotropy = 8;
+  tile.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), getActiveQuality().maxAniso);
   tile.needsUpdate = true;
   TEXTILE_TILE_CACHE.set(kind, tile);
   sharedTextures.add(tile);
   return tile;
 }
+
+const skinQualityUniform = { value: 1.0 };
+const skinMicroActiveUniform = { value: 1.0 };
 
 function applySkinSSS(srcMat, diffusionLUT, uniforms, restScale = 1.0) {
   const aoSource = srcMat.aoMap || (srcMat.roughnessMap ? srcMat.roughnessMap : null);
@@ -2089,13 +2178,15 @@ function applySkinSSS(srcMat, diffusionLUT, uniforms, restScale = 1.0) {
     envMapIntensity: 0.0,
   });
   const restScaleUniform = { value: restScale };
-  mat.customProgramCacheKey = () => 'humanoit-skin-live-v7';
+  mat.customProgramCacheKey = () => 'humanoit-skin-live-v8';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.skinDiffusion = { value: diffusionLUT };
     shader.uniforms.skinMicro = skinMicroUniform;
     shader.uniforms.skinDermis = skinDermisUniform;
     shader.uniforms.bodyDetailMap = skinBodyReliefUniform;
     shader.uniforms.uSkinRestScale = restScaleUniform;
+    shader.uniforms.uSkinQuality = skinQualityUniform;
+    shader.uniforms.uSkinMicroActive = skinMicroActiveUniform;
     receiveSoftbox(shader);
     applyStrandShadow(shader, uniforms);
     shader.vertexShader =
@@ -2105,7 +2196,7 @@ function applySkinSSS(srcMat, diffusionLUT, uniforms, restScale = 1.0) {
         `#include <begin_vertex>\nvRestPos = position * uSkinRestScale;`
       );
     shader.fragmentShader =
-      `varying vec3 vRestPos;\nuniform sampler2D skinMicro;\nuniform sampler2D skinDermis;\nuniform sampler2D bodyDetailMap;\n` +
+      `varying vec3 vRestPos;\nuniform sampler2D skinMicro;\nuniform sampler2D skinDermis;\nuniform sampler2D bodyDetailMap;\nuniform float uSkinQuality;\nuniform float uSkinMicroActive;\n` +
       shader.fragmentShader
         .replace(
           '#include <lights_physical_pars_fragment>',
@@ -2257,9 +2348,13 @@ skinMacroNormal = normal;
   float sTZone = clamp(sCenter + 0.65 * sCheek + 0.85 * sNose, 0.0, 1.0);
   float sRegion = (0.68 + 0.32 * sFace) * (1.0 - 0.65 * sEyes) * (0.79 + 0.21 * sCenter + 0.35 * (sNose + sCheek));
   vec4 sFine = complexionSample(sp);
-  MicroSample sRelief = skinNormals(sp, 1.0, 1.35 * sRegion);
+  float sAmt = 1.35 * sRegion;
+  MicroSample sRelief = MicroSample(vec3(0.0), 0.0, 0.00865 * sAmt * sAmt, 0.0);
   float sBodyCavity = 1.0;
-  nativeBodyRelief(sp, sRelief.slope, sBodyCavity);
+  if (uSkinMicroActive > 0.5) {
+    sRelief = skinNormals(sp, 1.0, sAmt);
+    nativeBodyRelief(sp, sRelief.slope, sBodyCavity);
+  }
   float sBump = 0.000105 * (sFine.r - 0.5) * 0.49 * 0.85 * (0.68 + 0.32 * sFace) * (1.0 - 0.65 * sEyes);
   vec3 sDx = dFdx(-vViewPosition), sDy = dFdy(-vViewPosition);
   vec3 sBx = cross(sDy, normal), sBy = cross(normal, sDx);
@@ -2298,7 +2393,7 @@ material.specularColor = mix(material.specularColor, vec3(0.0602), 1.0 - metalne
   vec3 du = dFdx(shadowPos), dv = dFdy(shadowPos);
   float keyCos = saturate(dot(skinMacroNormal, keyDirection));
   float strength = 0.42 * skinWeight * 0.78 * keyCos;
-  if (receiveShadow && strength > 0.0 && lightSpace.w > 0.0) {
+  if (uSkinQuality > 0.5 && receiveShadow && strength > 0.0 && lightSpace.w > 0.0) {
     float centerShadow = getShadow(directionalShadowMap[0], keyShadow.shadowMapSize, keyShadow.shadowIntensity,
       keyShadow.shadowBias, keyShadow.shadowRadius, lightSpace);
     float proj = dot(sDx2, sDy2) / max(dot(sDx2, sDx2), 1.0e-14);
@@ -3517,7 +3612,7 @@ const renderer = new THREE.WebGLRenderer({
   antialias: true,
   alpha: true,
   powerPreference: 'high-performance',
-  preserveDrawingBuffer: true,
+  preserveDrawingBuffer: false,
 });
 const _toneChunk = THREE.ShaderChunk.tonemapping_pars_fragment;
 const _patchedTone = _toneChunk.replace(
@@ -3531,14 +3626,37 @@ const _patchedTone = _toneChunk.replace(
 THREE.ShaderChunk.tonemapping_pars_fragment = _patchedTone;
 if (_patchedTone === _toneChunk) console.warn('[humanoit-preview] CustomToneMapping chunk did not match');
 
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.CustomToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 renderer.setClearColor(0x000000, 0);
 canvasHost.appendChild(renderer.domElement);
+
+let appliedDpr = 0;
+let isInteracting = false;
+let settleTimer = 0;
+function markShadowDirty() {
+  renderer.shadowMap.needsUpdate = true;
+}
+function syncRendererDpr(forceFull = false) {
+  const preset = getActiveQuality();
+  const nativeDpr = Math.max(1, window.devicePixelRatio || 1);
+  const baseDpr = Math.min(nativeDpr, preset.maxDpr);
+  const shouldScale = !forceFull && appState.adaptiveRes && (isInteracting || (preset.scaleDuringAnim && appState.playing));
+  const targetDpr = shouldScale ? Math.max(0.75, baseDpr * preset.dragDprScale) : baseDpr;
+  if (Math.abs(targetDpr - appliedDpr) > 0.02) {
+    appliedDpr = targetDpr;
+    renderer.setPixelRatio(targetDpr);
+    const w = Math.max(1, canvasHost.clientWidth);
+    const h = Math.max(1, canvasHost.clientHeight);
+    renderer.setSize(w, h, false);
+  }
+}
+syncRendererDpr(false);
 
 // Original Humanoit uses direct lights only (no environment map)
 scene.environment = null;
@@ -3628,6 +3746,7 @@ function makeLightRig(targetScene) {
       l.target.position.set(centerPos.x, 1.0, centerPos.z);
       l.position.copy(l.target.position).add(localOffsets[i]);
     }
+    markShadowDirty();
     return mood;
   }
 
@@ -3637,18 +3756,31 @@ function makeLightRig(targetScene) {
       lights[i].target.position.set(centerPos.x, 1.0, centerPos.z);
       lights[i].position.copy(lights[i].target.position).add(localOffsets[i]);
     }
+    markShadowDirty();
   }
 
-  return { hemi, key, fill, edge, back, applyMood, updateAnchor };
+  function setShadowSize(size) {
+    if (key.shadow.mapSize.x === size && key.shadow.mapSize.y === size) return;
+    key.shadow.mapSize.set(size, size);
+    if (key.shadow.map) {
+      key.shadow.map.dispose();
+      key.shadow.map = null;
+    }
+    if (appState.mood === 'softbox') key.shadow.radius = softboxRadius(key.shadow);
+    markShadowDirty();
+  }
+
+  return { hemi, key, fill, edge, back, applyMood, updateAnchor, setShadowSize };
 }
 
 const lightRig = makeLightRig(scene);
 
 // Humanoit Contact-Shadow Floor (port of src/studio/floor.js, skinning-aware via MeshBasicMaterial)
 function createStudioFloor(targetRenderer, targetScene) {
-  const side = 3.7, sz = 768;
+  const side = 3.7;
+  let sz = 768;
   const makeRT = (n) => new THREE.WebGLRenderTarget(n, n, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
-  const source = makeRT(sz), tmp = makeRT(sz), tight = makeRT(sz), loose = makeRT(sz / 2);
+  let source = makeRT(sz), tmp = makeRT(sz), tight = makeRT(sz), loose = makeRT(sz / 2);
   const topCam = new THREE.OrthographicCamera(-side / 2, side / 2, side / 2, -side / 2, 0.01, 5);
   topCam.position.set(0, 3, 0);
   topCam.up.set(0, 0, -1);
@@ -3690,13 +3822,15 @@ function createStudioFloor(targetRenderer, targetScene) {
 
   const texCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const blurMat = new THREE.ShaderMaterial({
-    uniforms: { image: { value: null }, d: { value: new THREE.Vector2() } },
+    uniforms: { image: { value: null }, d: { value: new THREE.Vector2() }, uBlurRadius: { value: 12 } },
     vertexShader: 'varying vec2 v; void main(){ v=uv; gl_Position=vec4(position.xy,0.0,1.0); }',
-    fragmentShader: `uniform sampler2D image; uniform vec2 d; varying vec2 v;
+    fragmentShader: `uniform sampler2D image; uniform vec2 d; uniform int uBlurRadius; varying vec2 v;
     void main(){
       vec4 col = vec4(0.0); float sum = 0.0;
+      float r = max(1.0, float(uBlurRadius));
       for(int i=-12; i<=12; i++){
-        float x = float(i)/12.0; float w = exp(-4.0*x*x);
+        if (i < -uBlurRadius || i > uBlurRadius) continue;
+        float x = float(i)/r; float w = exp(-4.0*x*x);
         col += w * texture2D(image, v + x*d); sum += w;
       }
       gl_FragColor = col / sum;
@@ -3831,7 +3965,22 @@ function createStudioFloor(targetRenderer, targetScene) {
     keyShadowMesh.visible = v;
   }
 
-  return { floorMesh, keyShadowMesh, surface, refresh, setVisible };
+  function setQuality(newSz, newRadius) {
+    blurMat.uniforms.uBlurRadius.value = newRadius;
+    if (newSz !== sz) {
+      sz = newSz;
+      source.dispose(); tmp.dispose(); tight.dispose(); loose.dispose();
+      source = makeRT(sz);
+      tmp = makeRT(sz);
+      tight = makeRT(sz);
+      loose = makeRT(Math.max(64, sz >> 1));
+      surface.uniforms.nearMap.value = tight.texture;
+      surface.uniforms.farMap.value = loose.texture;
+    }
+    floorDirty = true;
+  }
+
+  return { floorMesh, keyShadowMesh, surface, refresh, setVisible, setQuality };
 }
 
 const studioFloor = createStudioFloor(renderer, scene);
@@ -3934,6 +4083,7 @@ function applyShadingMode(mode) {
   }
 
   updateHairUniforms();
+  markShadowDirty();
   requestRender();
 }
 
@@ -4603,7 +4753,7 @@ function updateHairUniforms() {
     u.rootDye.value.set(isClay ? '#949298' : appState.hair.rootColor);
     u.rootLength.value = appState.hair.rootLength * 0.001;
     u.shadowDepth.value = appState.hair.shadowDepth * 0.01;
-    const widthScale = appState.hair.width * 0.01;
+    const widthScale = appState.hair.width * 0.01 * getActiveQuality().hairWidthMul;
     u.finish.value.set(0.000185 * widthScale, appState.hair.gloss * 0.01, 0.46, 0.30);
     const expScale = Math.pow(2, appState.exposure || 0);
     u.power.value = 0.86 * expScale;
@@ -4662,7 +4812,26 @@ function attachHairToCharacter() {
 
 function buildStrandHairAsset(name, decoded) {
   const ch = appState.character;
-  const fitted = fitStrandsToCharacter(decoded.fibers, decoded.links, decoded.N, decoded.count, ch?.headFit, appState.hair);
+  const stride = Math.max(1, getActiveQuality().hairStride);
+  let srcFibers = decoded.fibers;
+  let srcLinks = decoded.links;
+  let srcCount = decoded.count;
+  if (stride > 1) {
+    const N = decoded.N;
+    const decCount = Math.ceil(decoded.count / stride);
+    const decFibers = new Float32Array(decCount * N * 3);
+    const decLinks = new decoded.links.constructor(decCount);
+    let w = 0;
+    for (let i = 0; i < decoded.count; i += stride) {
+      decFibers.set(decoded.fibers.subarray(i * N * 3, (i + 1) * N * 3), w * N * 3);
+      decLinks[w] = decoded.links[i];
+      w++;
+    }
+    srcFibers = decFibers;
+    srcLinks = decLinks;
+    srcCount = decCount;
+  }
+  const fitted = fitStrandsToCharacter(srcFibers, srcLinks, decoded.N, srcCount, ch?.headFit, appState.hair);
   const volume = bakeStrandExtinctionVolume(fitted.out, fitted.N, fitted.scalpOrigin);
 
   const { out, ids, shade, N, count } = fitted;
@@ -4767,7 +4936,7 @@ function buildStrandHairAsset(name, decoded) {
   strandShadowUniforms.strandDensity.value = volume.texture;
   strandShadowUniforms.strandGrid.value.set(volume.origin.x, volume.origin.y, volume.origin.z, volume.scale);
 
-  return { name, type: 'strands', decoded, mesh, geometry, material, fiberPathTex, fiberInfoTex, volume, order };
+  return { name, type: 'strands', decoded, stride, activeCount: srcCount, mesh, geometry, material, fiberPathTex, fiberInfoTex, volume, order };
 }
 
 async function loadHairFromArrayBuffer(name, buffer) {
@@ -4811,6 +4980,7 @@ async function loadHairFromArrayBuffer(name, buffer) {
   $('toggleHair').checked = true;
   attachHairToCharacter();
   updateHairUniforms();
+  markShadowDirty();
   syncUIState();
   requestRender();
   notify(`Loaded hair: ${name}`);
@@ -5013,7 +5183,7 @@ async function loadCharacterFromArrayBuffer(name, buffer) {
   const origMats = new WeakMap();
   const replacedMats = new WeakMap();
   const configuredMats = new Set();
-  const maxAniso = renderer.capabilities.getMaxAnisotropy();
+  const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), getActiveQuality().maxAniso);
   const texSlots = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap', 'anisotropyMap'];
   let bodyMesh = null;
   const bodyMeshes = [];
@@ -5713,6 +5883,7 @@ async function loadCharacterFromArrayBuffer(name, buffer) {
   updateHairUniforms();
   focusView('full', 'front', false);
   idleEyeStep = createIdleEyeMotion((Date.now() ^ 0x5f3759df) >>> 0);
+  markShadowDirty();
   floorDirty = true;
   studioFloor.refresh(appState.charPos, true);
   syncUIState();
@@ -6373,6 +6544,7 @@ function resetCharacterPose() {
   ch.root.updateMatrixWorld(true);
   appState.charPos.set(0, 0, 0);
   appState.hasLastHipXZ = false;
+  markShadowDirty();
   floorDirty = true;
   lightRig.updateAnchor(appState.charPos);
   studioFloor.refresh(appState.charPos, true);
@@ -6802,9 +6974,14 @@ navDisc.addEventListener('wheel', (e) => {
   zoomCamera(Math.exp(-e.deltaY * (e.deltaMode ? 0.04 : 0.001)), false);
 }, { passive: false });
 
+let lastZoomHud = '', lastAngleHud = '', lastCropHud = '';
 function syncViewHUD() {
   const scale = appState.baseDistance / Math.max(0.05, orbit.getDistance());
-  $('btnZoomReadout').textContent = `${Math.round(scale * 100)}%`;
+  const zoomText = `${Math.round(scale * 100)}%`;
+  if (zoomText !== lastZoomHud) {
+    lastZoomHud = zoomText;
+    $('btnZoomReadout').textContent = zoomText;
+  }
   const az = orbit.getAzimuthalAngle(), el = Math.PI / 2 - orbit.getPolarAngle();
   let viewName = 'Custom', viewKey = '';
   for (const [k, [a, e]] of Object.entries(VIEW_POSITIONS)) {
@@ -6812,10 +6989,17 @@ function syncViewHUD() {
       viewName = VIEW_LABELS[k]; viewKey = k; break;
     }
   }
-  $('angleLabel').textContent = viewName;
+  if (viewName !== lastAngleHud) {
+    lastAngleHud = viewName;
+    $('angleLabel').textContent = viewName;
+  }
   if ($('angleSelect').value !== viewKey) $('angleSelect').value = viewKey;
-  $('cropLabel').textContent = CROP_LABELS[appState.crop] || 'Full body';
-  $('cropSelect').value = appState.crop;
+  const cropText = CROP_LABELS[appState.crop] || 'Full body';
+  if (cropText !== lastCropHud) {
+    lastCropHud = cropText;
+    $('cropLabel').textContent = cropText;
+  }
+  if ($('cropSelect').value !== appState.crop) $('cropSelect').value = appState.crop;
   updateNavGizmo();
 }
 
@@ -6930,6 +7114,7 @@ function syncUIState() {
   if (appState.character) {
     addBadge('char', appState.character.name, () => {
       disposeCharacter();
+      markShadowDirty();
       floorDirty = true;
       studioFloor.refresh(appState.charPos, false);
       syncUIState();
@@ -6940,6 +7125,7 @@ function syncUIState() {
     addBadge('hair', appState.hairAsset.name, () => {
       disposeHairAsset();
       updateHairUniforms();
+      markShadowDirty();
       syncUIState();
       requestRender();
     });
@@ -6953,9 +7139,78 @@ function syncUIState() {
 
   const parts = [];
   if (hasChar) parts.push(`${appState.character.boneMap.size} bones`);
-  if (appState.hairAsset?.type === 'strands') parts.push(`${appState.hairAsset.decoded.count.toLocaleString()} strands`);
+  if (appState.hairAsset?.type === 'strands') {
+    const strandCount = appState.hairAsset.activeCount ?? appState.hairAsset.decoded.count;
+    parts.push(`${strandCount.toLocaleString()} strands`);
+  }
   if (hasMot) parts.push(`${appState.motion.pairs.length} retargeted`);
   stageStatus.textContent = parts.join(' · ');
+}
+
+function applyAnisotropyToScene(cap) {
+  const effective = Math.min(renderer.capabilities.getMaxAnisotropy(), cap);
+  const updateTex = (t) => {
+    if (t?.isTexture && t.anisotropy !== effective) {
+      t.anisotropy = effective;
+      t.needsUpdate = true;
+    }
+  };
+  updateTex(skinMicroUniform.value);
+  updateTex(skinDermisUniform.value);
+  updateTex(skinBodyReliefUniform.value);
+  for (const tile of TEXTILE_TILE_CACHE.values()) updateTex(tile);
+  if (appState.character?.model) {
+    const texSlots = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap', 'anisotropyMap'];
+    const seen = new Set();
+    appState.character.model.traverse((obj) => {
+      if (!obj.isMesh) return;
+      const mats = [appState.character.origMats.get(obj) || obj.material, obj.material].flat();
+      for (const m of mats) {
+        if (!m || seen.has(m)) continue;
+        seen.add(m);
+        for (const slot of texSlots) updateTex(m[slot]);
+      }
+    });
+  }
+}
+
+function applyQualitySettings(rebuildHair = true) {
+  const preset = getActiveQuality();
+  softboxQualityUniform.value = preset.softboxFull ? 1.0 : 0.0;
+  skinQualityUniform.value = preset.skinScatter ? 1.0 : 0.0;
+  lightRig.setShadowSize(preset.shadowSize);
+  studioFloor.setQuality(preset.floorSize, preset.floorBlurRadius);
+  applyAnisotropyToScene(preset.maxAniso);
+  syncRendererDpr(false);
+
+  if (
+    rebuildHair &&
+    appState.hairAsset?.type === 'strands' &&
+    appState.hairAsset.decoded &&
+    appState.hairAsset.stride !== preset.hairStride
+  ) {
+    const hName = appState.hairAsset.name;
+    const hDec = appState.hairAsset.decoded;
+    disposeHairAsset();
+    appState.hairAsset = buildStrandHairAsset(hName, hDec);
+    attachHairToCharacter();
+  }
+  updateHairUniforms();
+
+  document.querySelectorAll('#qualityModeGroup button').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.quality === appState.quality));
+  });
+  const qLabel = $('qualityActiveLabel');
+  if (qLabel) {
+    qLabel.textContent = appState.quality === 'auto' ? `Auto (${preset.label})` : preset.label;
+  }
+  const adaptiveEl = $('toggleAdaptiveRes');
+  if (adaptiveEl) adaptiveEl.checked = appState.adaptiveRes;
+
+  markShadowDirty();
+  floorDirty = true;
+  syncUIState();
+  requestRender();
 }
 
 // =========================================================================
@@ -6963,6 +7218,9 @@ function syncUIState() {
 // =========================================================================
 let renderPending = false;
 let lastFloorRefresh = 0;
+let lastTimeHudUpdate = 0;
+let lastEyeStep = 0;
+let eyeDtAccum = 0;
 let floorDirty = true;
 
 function requestRender() {
@@ -6976,11 +7234,25 @@ function resize() {
   camera.aspect = w / h;
   syncProjection();
   camera.updateProjectionMatrix();
+  syncRendererDpr(false);
   requestRender();
 }
 new ResizeObserver(resize).observe(canvasHost);
 
-orbit.addEventListener('start', stopCamMotion);
+orbit.addEventListener('start', () => {
+  stopCamMotion();
+  clearTimeout(settleTimer);
+  isInteracting = true;
+  syncRendererDpr(false);
+});
+orbit.addEventListener('end', () => {
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    isInteracting = false;
+    syncRendererDpr(false);
+    requestRender();
+  }, 160);
+});
 orbit.addEventListener('change', () => { syncViewHUD(); requestRender(); });
 
 const tmpViewToStrand = new THREE.Matrix4();
@@ -6990,6 +7262,7 @@ function animate(now) {
   requestAnimationFrame(animate);
   const dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) * 0.001));
   lastFrameTime = now;
+  const preset = getActiveQuality();
 
   if (appState.playing && appState.motion && appState.character) {
     appState.playTime += dt * appState.speed;
@@ -7000,11 +7273,15 @@ function animate(now) {
       } else {
         appState.playTime = appState.motion.duration;
         appState.playing = false;
+        syncRendererDpr(false);
         syncUIState();
       }
     }
     applyCurrentMotionFrame(false);
-    updateTimeReadout();
+    if (now - lastTimeHudUpdate >= 50) {
+      updateTimeReadout();
+      lastTimeHudUpdate = now;
+    }
     syncViewHUD();
   }
 
@@ -7015,12 +7292,29 @@ function animate(now) {
     !document.hidden
   );
   if (eyesActive) {
-    applyEyeMorphFrame(appState.character, idleEyeStep(dt, appState.eyeMode === 'follow' ? eyePointer : null));
-    requestRender();
+    if (appState.playing) {
+      eyeDtAccum = 0;
+      lastEyeStep = now;
+      applyEyeMorphFrame(appState.character, idleEyeStep(dt, appState.eyeMode === 'follow' ? eyePointer : null));
+      requestRender();
+    } else {
+      eyeDtAccum += dt;
+      if (now - lastEyeStep >= 1000 / preset.idleEyeFps) {
+        const stepDt = Math.min(0.1, eyeDtAccum);
+        eyeDtAccum = 0;
+        lastEyeStep = now;
+        applyEyeMorphFrame(appState.character, idleEyeStep(stepDt, appState.eyeMode === 'follow' ? eyePointer : null));
+        requestRender();
+      }
+    }
   }
 
   if (!renderPending) return;
   renderPending = false;
+
+  if (appState.character) {
+    skinMicroActiveUniform.value = orbit.getDistance() <= preset.skinMicroDistance ? 1.0 : 0.0;
+  }
 
   syncProjection();
   camera.updateMatrixWorld();
@@ -7032,9 +7326,9 @@ function animate(now) {
     strandShadowUniforms.viewToStrand.value.copy(tmpViewToStrand);
   }
 
-  // Update contact shadow floor (~10Hz during playback, immediately when dirty)
+  // Update contact shadow floor (throttled during playback, immediately when dirty)
   if (appState.character && appState.showFloor) {
-    if ((appState.playing && now - lastFloorRefresh > 90) || floorDirty) {
+    if ((appState.playing && now - lastFloorRefresh > preset.floorRefreshMs) || floorDirty) {
       studioFloor.refresh(appState.charPos, true);
       lastFloorRefresh = now;
       floorDirty = false;
@@ -7125,12 +7419,14 @@ $('motionPresetSelect').onchange = async (e) => {
 $('toggleHair').onchange = (e) => {
   appState.showHair = e.target.checked;
   updateHairUniforms();
+  markShadowDirty();
   requestRender();
 };
 $('toggleClothing').onchange = (e) => {
   appState.showClothing = e.target.checked;
   if (appState.character) {
     for (const g of appState.character.garmentMeshes) g.visible = appState.showClothing;
+    markShadowDirty();
     floorDirty = true;
     studioFloor.refresh(appState.charPos, true);
     requestRender();
@@ -7148,6 +7444,7 @@ $('btnCloseSettings').onclick = () => setSettingsOpen(false);
 
 // Capture PNG (composites radial CSS backdrop + WebGL canvas cleanly)
 $('btnCapture').onclick = () => {
+  syncRendererDpr(true);
   renderer.render(scene, camera);
   const w = renderer.domElement.width, h = renderer.domElement.height;
   const out = document.createElement('canvas');
@@ -7160,6 +7457,8 @@ $('btnCapture').onclick = () => {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(renderer.domElement, 0, 0);
+  syncRendererDpr(false);
+  requestRender();
   const a = document.createElement('a');
   a.download = `humanoit-preview-${Date.now()}.png`;
   a.href = out.toDataURL('image/png');
@@ -7187,6 +7486,18 @@ document.querySelectorAll('#shadeModeGroup button').forEach((b) => {
 document.querySelectorAll('#moodGroup button').forEach((b) => {
   b.onclick = () => { appState.mood = b.dataset.mood; appState.keyElevation = null; syncLightingUI(); };
 });
+
+document.querySelectorAll('#qualityModeGroup button').forEach((b) => {
+  b.onclick = () => {
+    appState.quality = b.dataset.quality;
+    applyQualitySettings(true);
+  };
+});
+$('toggleAdaptiveRes').onchange = (e) => {
+  appState.adaptiveRes = e.target.checked;
+  syncRendererDpr(false);
+  requestRender();
+};
 
 // Settings inputs — Lighting
 $('lightMoodSelect').onchange = (e) => { appState.mood = e.target.value; appState.keyElevation = null; syncLightingUI(); };
@@ -7268,6 +7579,7 @@ $('btnResetCamera').onclick = () => {
 $('btnPlayPause').onclick = () => {
   if (!appState.motion) return;
   appState.playing = !appState.playing;
+  syncRendererDpr(false);
   syncUIState();
 };
 $('btnStopAnim').onclick = () => {
@@ -7275,6 +7587,7 @@ $('btnStopAnim').onclick = () => {
   appState.playing = false;
   appState.playTime = 0;
   resetCharacterPose();
+  syncRendererDpr(false);
   updateTimeReadout();
   syncUIState();
 };
@@ -7318,7 +7631,7 @@ window.addEventListener('keydown', (e) => {
     orientCamera(map[e.code.at(-1)][Number(e.shiftKey)]);
   } else if (e.key === ' ' && !e.target.closest('button, summary, a')) {
     e.preventDefault();
-    if (appState.motion) { appState.playing = !appState.playing; syncUIState(); }
+    if (appState.motion) { appState.playing = !appState.playing; syncRendererDpr(false); syncUIState(); }
     else toggleTurntable();
   } else if (e.key === 'Tab' && !e.shiftKey && (e.target === document.body || e.target.nodeName === 'CANVAS')) {
     e.preventDefault();
@@ -7368,6 +7681,7 @@ populateMixamoDropdown(DEFAULT_MIXAMO_FBX);
 discoverMixamoFolder();
 resize();
 syncLightingUI();
+applyQualitySettings(false);
 syncUIState();
 syncViewHUD();
 requestRender();
