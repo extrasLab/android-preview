@@ -891,6 +891,21 @@
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
   }
 
+  .viewport[data-quality="mobile"] .pg-nav-mode,
+  .viewport[data-quality="mobile"] .welcome-card,
+  .viewport[data-quality="mobile"] .drop-overlay,
+  .viewport[data-quality="mobile"] .asset-badge,
+  .viewport[data-quality="mobile"] .settings-drawer,
+  .viewport[data-quality="mobile"] .transport,
+  .viewport[data-quality="mobile"] .busy {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgb(18 22 36 / 0.94);
+  }
+  .viewport[data-quality="mobile"] .pg-nav-disc {
+    filter: none;
+  }
+
   @media (max-width: 980px) {
     .pg-brand-sub { display: none; }
     .mood-pills button { padding: 0 6px; font-size: 10.5px; }
@@ -1464,6 +1479,9 @@ const QUALITY_PRESETS = {
     hairWidthMul: 1.0,
     hairSortDistSq: 1e-4,
     hairSortIntervalMs: 0,
+    hairSortDuringAnim: true,
+    skipFloorDuringInPlace: false,
+    hudRefreshMs: 50,
     idleEyeFps: 60,
     animFps: 60,
     gpuFence: false,
@@ -1486,6 +1504,9 @@ const QUALITY_PRESETS = {
     hairWidthMul: 1.35,
     hairSortDistSq: 0.008,
     hairSortIntervalMs: 120,
+    hairSortDuringAnim: false,
+    skipFloorDuringInPlace: true,
+    hudRefreshMs: 250,
     idleEyeFps: 30,
     animFps: 30,
     gpuFence: true,
@@ -4951,7 +4972,9 @@ function buildStrandHairAsset(name, decoded) {
     const m = orderMatTmp.multiplyMatrices(cam.matrixWorldInverse, mesh.matrixWorld).elements;
     orderAxisTmp.set(m[2], m[6], m[10]).normalize();
     const q = getActiveQuality();
-    order.sort(orderAxisTmp, q.hairSortDistSq, appState.playing ? q.hairSortIntervalMs : 0);
+    if (!appState.playing || q.hairSortDuringAnim || isInteracting) {
+      order.sort(orderAxisTmp, q.hairSortDistSq, appState.playing ? q.hairSortIntervalMs : 0);
+    }
   };
 
   strandShadowUniforms.strandDensity.value = volume.texture;
@@ -7182,7 +7205,8 @@ function syncUIState() {
     parts.push(`${strandCount.toLocaleString()} strands`);
   }
   if (hasMot) parts.push(`${appState.motion.pairs.length} retargeted`);
-  stageStatus.textContent = parts.join(' · ');
+  baseStageStatus = parts.join(' · ');
+  stageStatus.textContent = baseStageStatus;
 }
 
 function applyAnisotropyToScene(cap) {
@@ -7238,6 +7262,7 @@ function applyQualitySettings(rebuildHair = true) {
   document.querySelectorAll('#qualityModeGroup button').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.quality === appState.quality));
   });
+  viewport.dataset.quality = preset.id;
   const qLabel = $('qualityActiveLabel');
   if (qLabel) {
     qLabel.textContent = appState.quality === 'auto' ? `Auto (${preset.label})` : preset.label;
@@ -7276,11 +7301,23 @@ let eyeDtAccum = 0;
 let floorDirty = true;
 let lastAnimRender = 0;
 let animDtAccum = 0;
+let baseStageStatus = '';
+let perfWindowStart = 0;
+let perfRafs = 0;
+let perfRenders = 0;
+let perfGpuWaits = 0;
+let perfCpuMs = 0;
 
 function resetAnimPacing() {
   clearGpuFence();
   lastAnimRender = 0;
   animDtAccum = 0;
+  perfWindowStart = 0;
+  perfRafs = 0;
+  perfRenders = 0;
+  perfGpuWaits = 0;
+  perfCpuMs = 0;
+  if (stageStatus) stageStatus.textContent = baseStageStatus;
 }
 
 function requestRender() {
@@ -7335,12 +7372,17 @@ function animate(now) {
   }
 
   let animStepped = false;
+  let frameCpuStart = 0;
   if (appState.playing && appState.motion && appState.character) {
+    if (!perfWindowStart) perfWindowStart = now;
+    perfRafs++;
+    if (gpuBusy) perfGpuWaits++;
     const minStepMs = preset.animFps < 60 && !isInteracting ? (1000 / preset.animFps) - 6 : 0;
     if (gpuBusy || (minStepMs > 0 && lastAnimRender > 0 && now - lastAnimRender < minStepMs)) {
       animDtAccum = Math.min(0.1, animDtAccum + dt);
     } else {
       animStepped = true;
+      frameCpuStart = performance.now();
       const stepDt = dt + animDtAccum;
       animDtAccum = 0;
       lastAnimRender = now;
@@ -7360,12 +7402,19 @@ function animate(now) {
         }
       }
       const camMoved = applyCurrentMotionFrame(false);
-      if (now - lastTimeHudUpdate >= 50) {
+      if (now - lastTimeHudUpdate >= preset.hudRefreshMs) {
         updateTimeReadout();
         lastTimeHudUpdate = now;
       }
       if (camMoved) syncViewHUD();
     }
+  } else if (perfWindowStart) {
+    perfWindowStart = 0;
+    perfRafs = 0;
+    perfRenders = 0;
+    perfGpuWaits = 0;
+    perfCpuMs = 0;
+    stageStatus.textContent = baseStageStatus;
   }
 
   const eyesActive = !!(
@@ -7396,8 +7445,22 @@ function animate(now) {
     }
   }
 
+  if (appState.playing && perfWindowStart && now - perfWindowStart >= 1000) {
+    const elapsed = now - perfWindowStart;
+    const fps = Math.round((perfRenders * 1000) / elapsed);
+    const raf = Math.round((perfRafs * 1000) / elapsed);
+    const avgCpu = perfRenders ? (perfCpuMs / perfRenders).toFixed(1) : '0.0';
+    stageStatus.textContent = `${baseStageStatus} · ${fps} fps · ${avgCpu}ms · rAF ${raf}${perfGpuWaits ? ` · w${perfGpuWaits}` : ''}`;
+    perfWindowStart = now;
+    perfRafs = 0;
+    perfRenders = 0;
+    perfGpuWaits = 0;
+    perfCpuMs = 0;
+  }
+
   if (gpuBusy || !renderPending) return;
   renderPending = false;
+  if (!frameCpuStart && appState.playing) frameCpuStart = performance.now();
 
   if (appState.character) {
     skinMicroActiveUniform.value = orbit.getDistance() <= preset.skinMicroDistance ? 1.0 : 0.0;
@@ -7415,7 +7478,8 @@ function animate(now) {
 
   // Update contact shadow floor (throttled during playback, immediately when dirty)
   if (appState.character && appState.showFloor) {
-    if ((appState.playing && now - lastFloorRefresh > preset.floorRefreshMs) || floorDirty) {
+    const allowPeriodicFloor = appState.playing && !(preset.skipFloorDuringInPlace && appState.inPlace);
+    if ((allowPeriodicFloor && now - lastFloorRefresh > preset.floorRefreshMs) || floorDirty) {
       studioFloor.refresh(appState.charPos, true);
       lastFloorRefresh = now;
       floorDirty = false;
@@ -7426,6 +7490,10 @@ function animate(now) {
   }
 
   renderer.render(scene, camera);
+  if (appState.playing) {
+    perfRenders++;
+    if (frameCpuStart) perfCpuMs += performance.now() - frameCpuStart;
+  }
   if (preset.gpuFence && hasFenceSync && appState.playing) {
     clearGpuFence();
     gpuFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
