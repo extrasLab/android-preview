@@ -1466,12 +1466,13 @@ const QUALITY_PRESETS = {
     hairSortIntervalMs: 0,
     idleEyeFps: 60,
     animFps: 60,
+    gpuFence: false,
   },
   mobile: {
     id: 'mobile',
     label: 'Mobile',
     maxDpr: 1.25,
-    dragDprScale: 0.72,
+    dragDprScale: 0.68,
     scaleDuringAnim: true,
     shadowSize: 1024,
     softboxFull: false,
@@ -1479,14 +1480,15 @@ const QUALITY_PRESETS = {
     skinMicroDistance: 1.35,
     floorSize: 256,
     floorBlurRadius: 4,
-    floorRefreshMs: 280,
+    floorRefreshMs: 350,
     maxAniso: 2,
     hairStride: 2,
     hairWidthMul: 1.35,
-    hairSortDistSq: 0.0025,
-    hairSortIntervalMs: 50,
+    hairSortDistSq: 0.008,
+    hairSortIntervalMs: 120,
     idleEyeFps: 30,
     animFps: 30,
+    gpuFence: true,
   },
 };
 
@@ -7244,7 +7246,7 @@ function applyQualitySettings(rebuildHair = true) {
   if (adaptiveEl) adaptiveEl.checked = appState.adaptiveRes;
 
   resetAnimPacing();
-  markShadowDirty(true);
+  markShadowDirty();
   floorDirty = true;
   syncUIState();
   requestRender();
@@ -7253,6 +7255,19 @@ function applyQualitySettings(rebuildHair = true) {
 // =========================================================================
 // Render Loop
 // =========================================================================
+const gl = renderer.getContext();
+const hasFenceSync = typeof gl?.fenceSync === 'function' && typeof gl?.getSyncParameter === 'function';
+let gpuFence = null;
+let gpuFenceTime = 0;
+
+function clearGpuFence() {
+  if (!gpuFence) return;
+  try { gl.deleteSync(gpuFence); } catch (_) {}
+  gpuFence = null;
+  gpuFenceTime = 0;
+}
+renderer.domElement.addEventListener('webglcontextlost', clearGpuFence);
+
 let renderPending = false;
 let lastFloorRefresh = 0;
 let lastTimeHudUpdate = 0;
@@ -7263,6 +7278,7 @@ let lastAnimRender = 0;
 let animDtAccum = 0;
 
 function resetAnimPacing() {
+  clearGpuFence();
   lastAnimRender = 0;
   animDtAccum = 0;
 }
@@ -7308,11 +7324,21 @@ function animate(now) {
   lastFrameTime = now;
   const preset = getActiveQuality();
 
+  let gpuBusy = false;
+  if (gpuFence) {
+    const status = gl.getSyncParameter(gpuFence, gl.SYNC_STATUS);
+    if (status === gl.UNSIGNALED && now - gpuFenceTime < 350) {
+      gpuBusy = true;
+    } else {
+      clearGpuFence();
+    }
+  }
+
   let animStepped = false;
   if (appState.playing && appState.motion && appState.character) {
     const minStepMs = preset.animFps < 60 && !isInteracting ? (1000 / preset.animFps) - 6 : 0;
-    if (minStepMs > 0 && lastAnimRender > 0 && now - lastAnimRender < minStepMs) {
-      animDtAccum += dt;
+    if (gpuBusy || (minStepMs > 0 && lastAnimRender > 0 && now - lastAnimRender < minStepMs)) {
+      animDtAccum = Math.min(0.1, animDtAccum + dt);
     } else {
       animStepped = true;
       const stepDt = dt + animDtAccum;
@@ -7360,7 +7386,7 @@ function animate(now) {
       }
     } else {
       eyeDtAccum += dt;
-      if (now - lastEyeStep >= 1000 / preset.idleEyeFps) {
+      if (!gpuBusy && now - lastEyeStep >= 1000 / preset.idleEyeFps) {
         const stepDt = Math.min(0.1, eyeDtAccum);
         eyeDtAccum = 0;
         lastEyeStep = now;
@@ -7370,7 +7396,7 @@ function animate(now) {
     }
   }
 
-  if (!renderPending) return;
+  if (gpuBusy || !renderPending) return;
   renderPending = false;
 
   if (appState.character) {
@@ -7400,6 +7426,12 @@ function animate(now) {
   }
 
   renderer.render(scene, camera);
+  if (preset.gpuFence && hasFenceSync && appState.playing) {
+    clearGpuFence();
+    gpuFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gpuFenceTime = now;
+    gl.flush();
+  }
 }
 
 // =========================================================================
@@ -7641,7 +7673,7 @@ $('btnPlayPause').onclick = () => {
   if (!appState.motion) return;
   appState.playing = !appState.playing;
   resetAnimPacing();
-  if (!appState.playing) markShadowDirty(true);
+  if (!appState.playing) markShadowDirty();
   syncRendererDpr(false);
   syncUIState();
 };
@@ -7651,7 +7683,7 @@ $('btnStopAnim').onclick = () => {
   appState.playTime = 0;
   resetAnimPacing();
   resetCharacterPose();
-  markShadowDirty(true);
+  markShadowDirty();
   syncRendererDpr(false);
   updateTimeReadout();
   syncUIState();
@@ -7699,7 +7731,7 @@ window.addEventListener('keydown', (e) => {
     if (appState.motion) {
       appState.playing = !appState.playing;
       resetAnimPacing();
-      if (!appState.playing) markShadowDirty(true);
+      if (!appState.playing) markShadowDirty();
       syncRendererDpr(false);
       syncUIState();
     }
