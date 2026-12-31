@@ -1480,11 +1480,11 @@ const QUALITY_PRESETS = {
     hairSortDistSq: 1e-4,
     hairSortIntervalMs: 0,
     hairSortDuringAnim: true,
+    hairFullShader: true,
     skipFloorDuringInPlace: false,
     hudRefreshMs: 50,
     idleEyeFps: 60,
     animFps: 60,
-    gpuFence: false,
   },
   mobile: {
     id: 'mobile',
@@ -1492,7 +1492,7 @@ const QUALITY_PRESETS = {
     maxDpr: 1.25,
     dragDprScale: 0.68,
     scaleDuringAnim: true,
-    shadowSize: 1024,
+    shadowSize: 512,
     softboxFull: false,
     skinScatter: false,
     skinMicroDistance: 1.35,
@@ -1500,16 +1500,16 @@ const QUALITY_PRESETS = {
     floorBlurRadius: 4,
     floorRefreshMs: 350,
     maxAniso: 2,
-    hairStride: 2,
-    hairWidthMul: 1.35,
+    hairStride: 4,
+    hairWidthMul: 1.75,
     hairSortDistSq: 0.008,
     hairSortIntervalMs: 120,
     hairSortDuringAnim: false,
+    hairFullShader: false,
     skipFloorDuringInPlace: true,
     hudRefreshMs: 250,
     idleEyeFps: 30,
     animFps: 30,
-    gpuFence: true,
   },
 };
 
@@ -3640,7 +3640,7 @@ class PreviewOrbit extends OrbitControls {
 const scene = new THREE.Scene();
 let camera = new THREE.PerspectiveCamera(DEFAULT_FOV, 1, 0.012, 80);
 const renderer = new THREE.WebGLRenderer({
-  antialias: true,
+  antialias: !IS_MOBILE_DEVICE,
   alpha: true,
   powerPreference: 'high-performance',
   preserveDrawingBuffer: false,
@@ -4546,13 +4546,15 @@ function createStrandOrder(geometry, fibers, orderedSpansUniform) {
   return { sort, total, rows, dispose: () => spansTex.dispose() };
 }
 
+const hairQualityUniform = { value: 1.0 };
+
 const HUMANOIT_STRAND_VERT = /* glsl */ `
 uniform highp sampler3D extinction;
 uniform highp usampler2D orderedSpans;
 uniform sampler2D fiberPath, fiberInfo;
 uniform vec3 gridOrigin, rootDye, tint, accent, scalpCenter;
 uniform float gridScale, shadowDepth, rootLength, rootFeather, tipFullness, rootFade;
-uniform float viewportHeight, power;
+uniform float viewportHeight, power, uHairQuality;
 uniform vec2 chromaResponse;
 uniform vec4 finish;
 #if NUM_DIR_LIGHTS > 0
@@ -4624,6 +4626,10 @@ void sampleFiber(out vec3 p, out vec3 axis, out float station, out float arc, ou
 }
 float density(vec3 q) { return textureLod(extinction, q, 0.0).r * 2.0; }
 float transmittance(vec3 q, vec3 d) {
+  if (uHairQuality < 0.5) {
+    float depth = 1.55 * density(q + 1.12 * d) + 3.25 * density(q + 3.6 * d);
+    return exp(-1.9 * depth * shadowDepth);
+  }
   float depth = 0.56 * density(q + 0.32 * d) + density(q + 1.12 * d)
     + 1.38 * density(q + 2.35 * d) + 1.84 * density(q + 3.9 * d) + 2.25 * density(q + 6.0 * d);
   return exp(-1.9 * depth * shadowDepth);
@@ -4682,13 +4688,15 @@ vec3 shadeFiber(vec3 rest, vec3 T, vec3 n, vec3 v, float t, float arc) {
   #if NUM_DIR_LIGHTS > 1
     other += 0.116 * directionalLights[1].color * secondary(directionalLights[1].direction, T, n, v, pigment, finish.y, sky * sky);
   #endif
-  #if NUM_DIR_LIGHTS > 2
-    float rim = 0.034 + 0.118 * pow(1.0 - outer, 1.4);
-    other += rim * 0.292 * directionalLights[2].color * secondary(directionalLights[2].direction, T, n, v, pigment, finish.y, sky * sky);
-  #endif
-  #if NUM_DIR_LIGHTS > 3
-    other += rim * 0.318 * directionalLights[3].color * secondary(directionalLights[3].direction, T, n, v, pigment, finish.y, sky * sky);
-  #endif
+  if (uHairQuality > 0.5) {
+    #if NUM_DIR_LIGHTS > 2
+      float rim = 0.034 + 0.118 * pow(1.0 - outer, 1.4);
+      other += rim * 0.292 * directionalLights[2].color * secondary(directionalLights[2].direction, T, n, v, pigment, finish.y, sky * sky);
+    #endif
+    #if NUM_DIR_LIGHTS > 3
+      other += rim * 0.318 * directionalLights[3].color * secondary(directionalLights[3].direction, T, n, v, pigment, finish.y, sky * sky);
+    #endif
+  }
   float broad = sqrt(reach) - reach;
   float soft = clamp(0.49 + 0.52 * dot(n, l), 0.0, 1.0);
   vec3 environment = pigment * (0.036 + 0.176 * sky * sky);
@@ -4939,6 +4947,7 @@ function buildStrandHairAsset(name, decoded) {
     rootFade: { value: 0.006 },
     finish: { value: new THREE.Vector4(0.000185, 0.62, 0.46, 0.30) },
     power: { value: 0.86 },
+    uHairQuality: hairQualityUniform,
   };
 
   const order = createStrandOrder(geometry, fitted, uniforms.orderedSpans);
@@ -7240,6 +7249,7 @@ function applyQualitySettings(rebuildHair = true) {
   const preset = getActiveQuality();
   softboxQualityUniform.value = preset.softboxFull ? 1.0 : 0.0;
   skinQualityUniform.value = preset.skinScatter ? 1.0 : 0.0;
+  hairQualityUniform.value = preset.hairFullShader ? 1.0 : 0.0;
   lightRig.setShadowSize(preset.shadowSize);
   studioFloor.setQuality(preset.floorSize, preset.floorBlurRadius);
   applyAnisotropyToScene(preset.maxAniso);
@@ -7280,19 +7290,6 @@ function applyQualitySettings(rebuildHair = true) {
 // =========================================================================
 // Render Loop
 // =========================================================================
-const gl = renderer.getContext();
-const hasFenceSync = typeof gl?.fenceSync === 'function' && typeof gl?.getSyncParameter === 'function';
-let gpuFence = null;
-let gpuFenceTime = 0;
-
-function clearGpuFence() {
-  if (!gpuFence) return;
-  try { gl.deleteSync(gpuFence); } catch (_) {}
-  gpuFence = null;
-  gpuFenceTime = 0;
-}
-renderer.domElement.addEventListener('webglcontextlost', clearGpuFence);
-
 let renderPending = false;
 let lastFloorRefresh = 0;
 let lastTimeHudUpdate = 0;
@@ -7305,17 +7302,14 @@ let baseStageStatus = '';
 let perfWindowStart = 0;
 let perfRafs = 0;
 let perfRenders = 0;
-let perfGpuWaits = 0;
 let perfCpuMs = 0;
 
 function resetAnimPacing() {
-  clearGpuFence();
   lastAnimRender = 0;
   animDtAccum = 0;
   perfWindowStart = 0;
   perfRafs = 0;
   perfRenders = 0;
-  perfGpuWaits = 0;
   perfCpuMs = 0;
   if (stageStatus) stageStatus.textContent = baseStageStatus;
 }
@@ -7361,24 +7355,13 @@ function animate(now) {
   lastFrameTime = now;
   const preset = getActiveQuality();
 
-  let gpuBusy = false;
-  if (gpuFence) {
-    const status = gl.getSyncParameter(gpuFence, gl.SYNC_STATUS);
-    if (status === gl.UNSIGNALED && now - gpuFenceTime < 350) {
-      gpuBusy = true;
-    } else {
-      clearGpuFence();
-    }
-  }
-
   let animStepped = false;
   let frameCpuStart = 0;
   if (appState.playing && appState.motion && appState.character) {
     if (!perfWindowStart) perfWindowStart = now;
     perfRafs++;
-    if (gpuBusy) perfGpuWaits++;
     const minStepMs = preset.animFps < 60 && !isInteracting ? (1000 / preset.animFps) - 6 : 0;
-    if (gpuBusy || (minStepMs > 0 && lastAnimRender > 0 && now - lastAnimRender < minStepMs)) {
+    if (minStepMs > 0 && lastAnimRender > 0 && now - lastAnimRender < minStepMs) {
       animDtAccum = Math.min(0.1, animDtAccum + dt);
     } else {
       animStepped = true;
@@ -7412,7 +7395,6 @@ function animate(now) {
     perfWindowStart = 0;
     perfRafs = 0;
     perfRenders = 0;
-    perfGpuWaits = 0;
     perfCpuMs = 0;
     stageStatus.textContent = baseStageStatus;
   }
@@ -7435,7 +7417,7 @@ function animate(now) {
       }
     } else {
       eyeDtAccum += dt;
-      if (!gpuBusy && now - lastEyeStep >= 1000 / preset.idleEyeFps) {
+      if (now - lastEyeStep >= 1000 / preset.idleEyeFps) {
         const stepDt = Math.min(0.1, eyeDtAccum);
         eyeDtAccum = 0;
         lastEyeStep = now;
@@ -7450,15 +7432,14 @@ function animate(now) {
     const fps = Math.round((perfRenders * 1000) / elapsed);
     const raf = Math.round((perfRafs * 1000) / elapsed);
     const avgCpu = perfRenders ? (perfCpuMs / perfRenders).toFixed(1) : '0.0';
-    stageStatus.textContent = `${baseStageStatus} · ${fps} fps · ${avgCpu}ms · rAF ${raf}${perfGpuWaits ? ` · w${perfGpuWaits}` : ''}`;
+    stageStatus.textContent = `${baseStageStatus} · ${fps} fps · ${avgCpu}ms · rAF ${raf}`;
     perfWindowStart = now;
     perfRafs = 0;
     perfRenders = 0;
-    perfGpuWaits = 0;
     perfCpuMs = 0;
   }
 
-  if (gpuBusy || !renderPending) return;
+  if (!renderPending) return;
   renderPending = false;
   if (!frameCpuStart && appState.playing) frameCpuStart = performance.now();
 
@@ -7493,12 +7474,6 @@ function animate(now) {
   if (appState.playing) {
     perfRenders++;
     if (frameCpuStart) perfCpuMs += performance.now() - frameCpuStart;
-  }
-  if (preset.gpuFence && hasFenceSync && appState.playing) {
-    clearGpuFence();
-    gpuFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    gpuFenceTime = now;
-    gl.flush();
   }
 }
 
