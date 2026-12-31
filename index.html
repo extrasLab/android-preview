@@ -1346,6 +1346,7 @@ const MOODS = {
   nocturne: {
     name: 'Nocturne',
     bg: 'radial-gradient(ellipse at 48% 41%, #384252 0%, #262d39 38%, #171b24 76%, #13151e 100%)',
+    bgSpec: { center: [0.48, 0.41], colors: ['#384252', '#262d39', '#171b24', '#13151e'], stops: [0.0, 0.38, 0.76, 1.0] },
     hemi: [0xeceeff, 0xffece9, 1.31],
     key: [0xfff4ea, 2.38],
     fill: [0xd0defd, 0.82],
@@ -1357,6 +1358,7 @@ const MOODS = {
   daylight: {
     name: 'Daylight',
     bg: 'radial-gradient(ellipse at 48% 38%, #fafafb, #e6e8ed 68%, #d6d8df 100%)',
+    bgSpec: { center: [0.48, 0.38], colors: ['#fafafb', '#e6e8ed', '#d6d8df', '#d6d8df'], stops: [0.0, 0.68, 1.0, 1.0] },
     hemi: [0xfffcff, 0xffede8, 1.75],
     key: [0xfff1e8, 2.3],
     fill: [0xe3f1ff, 0.38],
@@ -1368,6 +1370,7 @@ const MOODS = {
   sand: {
     name: 'Sienna',
     bg: 'radial-gradient(ellipse at 45% 43%, #f0dbc7, #d3af9a 75%, #b89481 100%)',
+    bgSpec: { center: [0.45, 0.43], colors: ['#f0dbc7', '#d3af9a', '#b89481', '#b89481'], stops: [0.0, 0.75, 1.0, 1.0] },
     hemi: [0xffede8, 0xffd1bb, 1.5],
     key: [0xffe3ca, 2.8],
     fill: [0xc3d6ff, 0.59],
@@ -1379,6 +1382,7 @@ const MOODS = {
   graphite: {
     name: 'Carbon',
     bg: 'radial-gradient(ellipse at 49% 61%, #242731, #0e1017 65%, #08090e 100%)',
+    bgSpec: { center: [0.49, 0.61], colors: ['#242731', '#0e1017', '#08090e', '#08090e'], stops: [0.0, 0.65, 1.0, 1.0] },
     hemi: [0xc7cce3, 0xffeeea, 1.09],
     key: [0xfff9ef, 2.0],
     fill: [0xc7dcff, 0.62],
@@ -1390,6 +1394,7 @@ const MOODS = {
   softbox: {
     name: 'Softbox',
     bg: 'radial-gradient(ellipse at 49% 49%, #c5c3bf, #b8b7b3 60%, #a3a29e 100%)',
+    bgSpec: { center: [0.49, 0.49], colors: ['#c5c3bf', '#b8b7b3', '#a3a29e', '#a3a29e'], stops: [0.0, 0.60, 1.0, 1.0] },
     hemi: [0xfffeff, 0xfff4ed, 0.659],
     key: [0xfff5ef, 3.79],
     fill: [0xeef5ff, 0.184],
@@ -1481,6 +1486,10 @@ const QUALITY_PRESETS = {
     hairSortIntervalMs: 0,
     hairSortDuringAnim: true,
     hairFullShader: true,
+    clothFullShader: true,
+    strandShadow: true,
+    bodyOnlyShadow: false,
+    cullMicroDistance: 0,
     skipFloorDuringInPlace: false,
     hudRefreshMs: 50,
     idleEyeFps: 60,
@@ -1506,6 +1515,10 @@ const QUALITY_PRESETS = {
     hairSortIntervalMs: 120,
     hairSortDuringAnim: false,
     hairFullShader: false,
+    clothFullShader: false,
+    strandShadow: false,
+    bodyOnlyShadow: true,
+    cullMicroDistance: 0.9,
     skipFloorDuringInPlace: true,
     hudRefreshMs: 250,
     idleEyeFps: 30,
@@ -2841,6 +2854,30 @@ ${layerExpr}
   material.needsUpdate = true;
 }
 
+function createMobileClothMaterial(srcMat) {
+  return new THREE.MeshStandardMaterial({
+    name: srcMat.name,
+    color: srcMat.color ? srcMat.color.clone() : new THREE.Color(0xffffff),
+    map: srcMat.map || null,
+    normalMap: srcMat.normalMap || null,
+    normalScale: srcMat.normalScale ? srcMat.normalScale.clone() : new THREE.Vector2(1, 1),
+    roughnessMap: srcMat.roughnessMap || null,
+    metalnessMap: srcMat.metalnessMap || null,
+    aoMap: srcMat.aoMap || null,
+    aoMapIntensity: srcMat.aoMapIntensity !== undefined ? srcMat.aoMapIntensity : 1.0,
+    alphaMap: srcMat.alphaMap || null,
+    alphaTest: srcMat.alphaTest || 0,
+    roughness: srcMat.roughness !== undefined ? srcMat.roughness : 0.85,
+    metalness: srcMat.metalness !== undefined ? srcMat.metalness : 0.0,
+    transparent: !!srcMat.transparent,
+    opacity: srcMat.opacity !== undefined ? srcMat.opacity : 1.0,
+    depthWrite: srcMat.depthWrite !== undefined ? srcMat.depthWrite : true,
+    side: srcMat.side !== undefined ? srcMat.side : THREE.FrontSide,
+    vertexColors: !!srcMat.vertexColors,
+    envMapIntensity: 0.0,
+  });
+}
+
 function applyHumanoitFabric(material, occAttr, layerAttr, layerItemSize, options = {}) {
   const {
     profile = 'generic',
@@ -3641,7 +3678,7 @@ const scene = new THREE.Scene();
 let camera = new THREE.PerspectiveCamera(DEFAULT_FOV, 1, 0.012, 80);
 const renderer = new THREE.WebGLRenderer({
   antialias: !IS_MOBILE_DEVICE,
-  alpha: true,
+  alpha: false,
   powerPreference: 'high-performance',
   preserveDrawingBuffer: false,
 });
@@ -3664,8 +3701,67 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.needsUpdate = true;
-renderer.setClearColor(0x000000, 0);
+renderer.setClearColor(0x13151e, 1);
 canvasHost.appendChild(renderer.domElement);
+
+function createStudioBackdrop(targetScene) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uCenter: { value: new THREE.Vector2(0.48, 0.41) },
+      uC0: { value: new THREE.Vector3(0x38 / 255, 0x42 / 255, 0x52 / 255) },
+      uC1: { value: new THREE.Vector3(0x26 / 255, 0x2d / 255, 0x39 / 255) },
+      uC2: { value: new THREE.Vector3(0x17 / 255, 0x1b / 255, 0x24 / 255) },
+      uC3: { value: new THREE.Vector3(0x13 / 255, 0x15 / 255, 0x1e / 255) },
+      uStops: { value: new THREE.Vector4(0.0, 0.38, 0.76, 1.0) },
+    },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.99999, 1.0); }`,
+    fragmentShader: `
+uniform vec2 uCenter;
+uniform vec3 uC0, uC1, uC2, uC3;
+uniform vec4 uStops;
+varying vec2 vUv;
+void main() {
+  vec2 p = vec2(vUv.x, 1.0 - vUv.y);
+  vec2 rad = max(uCenter, vec2(1.0) - uCenter);
+  float t = length((p - uCenter) / rad);
+  vec3 col = mix(uC0, uC1, smoothstep(uStops.x, max(uStops.x + 1e-4, uStops.y), t));
+  col = mix(col, uC2, clamp((t - uStops.y) / max(1e-4, uStops.z - uStops.y), 0.0, 1.0));
+  col = mix(col, uC3, clamp((t - uStops.z) / max(1e-4, uStops.w - uStops.z), 0.0, 1.0));
+  float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+  gl_FragColor = vec4(clamp(col + n / 255.0, 0.0, 1.0), 1.0);
+}`,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+  mesh.name = 'studioBackdrop';
+  mesh.renderOrder = -100;
+  mesh.frustumCulled = false;
+  mesh.raycast = () => {};
+  targetScene.add(mesh);
+
+  const setHex = (vec, hex) => {
+    const c = hex.replace('#', '');
+    vec.set(
+      parseInt(c.slice(0, 2), 16) / 255,
+      parseInt(c.slice(2, 4), 16) / 255,
+      parseInt(c.slice(4, 6), 16) / 255
+    );
+  };
+  function setMood(mood) {
+    const s = mood?.bgSpec;
+    if (!s) return;
+    mat.uniforms.uCenter.value.set(s.center[0], s.center[1]);
+    setHex(mat.uniforms.uC0.value, s.colors[0]);
+    setHex(mat.uniforms.uC1.value, s.colors[1]);
+    setHex(mat.uniforms.uC2.value, s.colors[2]);
+    setHex(mat.uniforms.uC3.value, s.colors[3]);
+    mat.uniforms.uStops.value.set(s.stops[0], s.stops[1], s.stops[2], s.stops[3]);
+  }
+  return { mesh, setMood };
+}
+const studioBackdrop = createStudioBackdrop(scene);
 
 let appliedDpr = 0;
 let isInteracting = false;
@@ -3950,6 +4046,7 @@ function createStudioFloor(targetRenderer, targetScene) {
     };
     maybeHide(floorMesh);
     maybeHide(keyShadowMesh);
+    if (studioBackdrop?.mesh) maybeHide(studioBackdrop.mesh);
     // Skip any mesh inside ch.model that belongs to an attached hair asset
     if (appState.hairAsset?.mesh) maybeHide(appState.hairAsset.mesh);
     if (appState.hairAsset?.wigGroup) maybeHide(appState.hairAsset.wigGroup);
@@ -4080,13 +4177,14 @@ function applyShadingMode(mode) {
     meshes.push(obj);
   });
 
+  const useMobileCloth = !getActiveQuality().clothFullShader;
   for (const obj of meshes) {
     if (mode === 'studio') {
-      obj.material = ch.origMats.get(obj) || obj.material;
+      obj.material = (useMobileCloth && ch.mobileMats?.get(obj)) || ch.origMats.get(obj) || obj.material;
     } else if (mode === 'clay') {
       obj.material = clayMat;
     } else if (mode === 'wire') {
-      obj.material = ch.origMats.get(obj) || obj.material;
+      obj.material = (useMobileCloth && ch.mobileMats?.get(obj)) || ch.origMats.get(obj) || obj.material;
       if (obj.visible) {
         const w = obj.isSkinnedMesh
           ? new THREE.SkinnedMesh(obj.geometry, wireOverlayMat)
@@ -4136,6 +4234,7 @@ function syncLightingUI() {
     appState.charPos
   );
   canvasHost.style.background = mood.bg;
+  studioBackdrop.setMood(mood);
   viewport.dataset.tone = mood.deep > 0.5 ? 'dark' : 'light';
   studioFloor.surface.uniforms.deep.value = mood.deep;
   studioFloor.surface.uniforms.guides.value = appState.showGuideRing ? 1.0 : 0.0;
@@ -4791,7 +4890,7 @@ function updateHairUniforms() {
   }
 
   strandShadowUniforms.uStrandShadowEnabled.value =
-    (showStrandMesh && appState.shade === 'studio' && ha?.type === 'strands') ? 1.0 : 0.0;
+    (showStrandMesh && appState.shade === 'studio' && ha?.type === 'strands' && getActiveQuality().strandShadow) ? 1.0 : 0.0;
 
   if (ha?.material?.uniforms) {
     const u = ha.material.uniforms;
@@ -5191,6 +5290,7 @@ function disposeCharacter() {
       }
     }
   });
+  for (const m of (ch.mobileMatList || [])) m.dispose?.();
   appState.character = null;
   appState.hasLastHipXZ = false;
   appState.charPos.set(0, 0, 0);
@@ -5234,6 +5334,9 @@ async function loadCharacterFromArrayBuffer(name, buffer) {
   const garmentMeshes = [];
   const eyeMorphTargets = [];
   const origMats = new WeakMap();
+  const mobileMats = new WeakMap();
+  const mobileMatCache = new WeakMap();
+  const mobileMatList = [];
   const replacedMats = new WeakMap();
   const configuredMats = new Set();
   const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), getActiveQuality().maxAniso);
@@ -5711,6 +5814,18 @@ async function loadCharacterFromArrayBuffer(name, buffer) {
 
     obj.material = isArrayMat ? updatedMats : updatedMats[0];
     origMats.set(obj, obj.material);
+    obj.userData.origCastShadow = obj.castShadow;
+    if (isGarment) {
+      const mobMats = updatedMats.map((mat) => {
+        if (!mat) return mat;
+        if (mobileMatCache.has(mat)) return mobileMatCache.get(mat);
+        const lite = createMobileClothMaterial(mat);
+        mobileMatCache.set(mat, lite);
+        mobileMatList.push(lite);
+        return lite;
+      });
+      mobileMats.set(obj, isArrayMat ? mobMats : mobMats[0]);
+    }
   });
 
   const garmentSummary = {};
@@ -5903,9 +6018,40 @@ async function loadCharacterFromArrayBuffer(name, buffer) {
   });
 
   const finalRestBox = new THREE.Box3().setFromObject(charRoot);
+  const eyeMorphMeshSet = new Set(eyeMorphTargets.map((e) => e.mesh));
+  const microMeshes = [];
+  const microBox = new THREE.Box3();
+  const microSize = new THREE.Vector3();
+  const charH = Math.max(0.5, finalRestBox.getSize(microSize).y);
+  model.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const isBody = bodyMeshes.includes(obj) || obj === bodyMesh;
+    obj.userData.isBodyShadowCaster = isBody;
+    if (isBody || garmentMeshes.includes(obj) || hairCards.includes(obj)) return;
+    const gName = obj.userData.groupName || '';
+    if (
+      gName === 'Right eye' ||
+      gName === 'Left eye' ||
+      gName === 'Individual brow hairs' ||
+      gName === 'Eyelash cards' ||
+      eyeMorphMeshSet.has(obj)
+    ) return;
+    microBox.setFromObject(obj);
+    if (microBox.isEmpty()) return;
+    const diag = microBox.getSize(microSize).length();
+    const geom = obj.geometry;
+    const triCount = geom?.index
+      ? Math.floor(geom.index.count / 3)
+      : Math.floor((geom?.attributes?.position?.count || 0) / 3);
+    if ((diag < charH * 0.03 && triCount >= 1000) || (diag < charH * 0.08 && triCount >= 30000)) {
+      microMeshes.push(obj);
+    }
+  });
+
   appState.character = {
-    name, root: charRoot, model, bodyMesh, boneMap, boneRest, targetBones, isHumanoitAPose, targetIsTPose,
-    headBone, hipsBone, hairCards, garmentMeshes, eyeMorphTargets, origMats, restBox: finalRestBox, headFit, modelYOffset,
+    name, root: charRoot, model, bodyMesh, bodyMeshes, boneMap, boneRest, targetBones, isHumanoitAPose, targetIsTPose,
+    headBone, hipsBone, hairCards, garmentMeshes, eyeMorphTargets, origMats, mobileMats, mobileMatList,
+    microMeshes, microHidden: false, restBox: finalRestBox, headFit, modelYOffset,
   };
 
   // Apply clothing visibility
@@ -5933,6 +6079,7 @@ async function loadCharacterFromArrayBuffer(name, buffer) {
   }
 
   applyShadingMode(appState.shade);
+  syncCharacterQualityState();
   updateHairUniforms();
   focusView('full', 'front', false);
   idleEyeStep = createIdleEyeMotion((Date.now() ^ 0x5f3759df) >>> 0);
@@ -7245,6 +7392,23 @@ function applyAnisotropyToScene(cap) {
   }
 }
 
+function syncCharacterQualityState() {
+  const ch = appState.character;
+  if (!ch) return;
+  const preset = getActiveQuality();
+  const useBodyOnly = preset.bodyOnlyShadow && (ch.bodyMeshes?.length || ch.bodyMesh);
+  ch.model.traverse((obj) => {
+    if (!obj.isMesh) return;
+    if (obj.userData.origCastShadow === undefined) obj.userData.origCastShadow = obj.castShadow;
+    obj.castShadow = useBodyOnly ? !!obj.userData.isBodyShadowCaster : !!obj.userData.origCastShadow;
+  });
+  const hideMicro = preset.cullMicroDistance > 0 && orbit.getDistance() > preset.cullMicroDistance;
+  if (ch.microMeshes?.length) {
+    for (const m of ch.microMeshes) m.visible = !hideMicro;
+    ch.microHidden = hideMicro;
+  }
+}
+
 function applyQualitySettings(rebuildHair = true) {
   const preset = getActiveQuality();
   softboxQualityUniform.value = preset.softboxFull ? 1.0 : 0.0;
@@ -7267,6 +7431,8 @@ function applyQualitySettings(rebuildHair = true) {
     appState.hairAsset = buildStrandHairAsset(hName, hDec);
     attachHairToCharacter();
   }
+  applyShadingMode(appState.shade);
+  syncCharacterQualityState();
   updateHairUniforms();
 
   document.querySelectorAll('#qualityModeGroup button').forEach((b) => {
@@ -7444,7 +7610,13 @@ function animate(now) {
   if (!frameCpuStart && appState.playing) frameCpuStart = performance.now();
 
   if (appState.character) {
-    skinMicroActiveUniform.value = orbit.getDistance() <= preset.skinMicroDistance ? 1.0 : 0.0;
+    const camDist = orbit.getDistance();
+    skinMicroActiveUniform.value = camDist <= preset.skinMicroDistance ? 1.0 : 0.0;
+    const hideMicro = preset.cullMicroDistance > 0 && camDist > preset.cullMicroDistance;
+    if (hideMicro !== appState.character.microHidden && appState.character.microMeshes?.length) {
+      for (const m of appState.character.microMeshes) m.visible = !hideMicro;
+      appState.character.microHidden = hideMicro;
+    }
   }
 
   syncProjection();
@@ -7578,26 +7750,15 @@ function setSettingsOpen(open) {
 $('btnSettings').onclick = () => setSettingsOpen(settingsDrawer.hidden);
 $('btnCloseSettings').onclick = () => setSettingsOpen(false);
 
-// Capture PNG (composites radial CSS backdrop + WebGL canvas cleanly)
+// Capture PNG (opaque WebGL canvas already includes the studio radial backdrop)
 $('btnCapture').onclick = () => {
   syncRendererDpr(true);
   renderer.render(scene, camera);
-  const w = renderer.domElement.width, h = renderer.domElement.height;
-  const out = document.createElement('canvas');
-  out.width = w; out.height = h;
-  const ctx = out.getContext('2d');
-  const moodBg = MOODS[appState.mood]?.bg || '';
-  const colors = moodBg.match(/#[0-9a-f]{6}/gi) || ['#262d39', '#13151e'];
-  const grad = ctx.createRadialGradient(w * 0.48, h * 0.41, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.65);
-  colors.forEach((c, i) => grad.addColorStop(i / Math.max(1, colors.length - 1), c));
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-  ctx.drawImage(renderer.domElement, 0, 0);
-  syncRendererDpr(false);
-  requestRender();
   const a = document.createElement('a');
   a.download = `humanoit-preview-${Date.now()}.png`;
-  a.href = out.toDataURL('image/png');
+  a.href = renderer.domElement.toDataURL('image/png');
+  syncRendererDpr(false);
+  requestRender();
   a.click();
   notify('Saved PNG capture');
 };
